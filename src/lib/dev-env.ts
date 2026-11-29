@@ -16,7 +16,8 @@
  *   which `lt dev` already makes unique per stack.
  * - `NSC__MONGOOSE__URI` / `DATABASE_URL` namespace the database per project
  * - `NSC__DATABASE__URL` / `NSC__DATABASE__OWNER_URL` (API only) give a project on
- *   PostgreSQL / MySQL / MariaDB its own database per stack (see `dev-sql.ts`)
+ *   PostgreSQL / MySQL / MariaDB its own database per stack (see `dev-sql.ts`), and
+ *   `NSC__DATABASE__SQL_ENGINE` carries an engine only the shell or the API's `.env` names
  * - `NUXT_SESSION_PASSWORD` is keyed per slug, so a session cookie sealed by one
  *   stack cannot be unsealed by another (dev vs. `-test` vs. `-test-N` shard)
  *
@@ -139,6 +140,9 @@ export function buildDevEnv(input: BuildDevEnvInput): DevEnv {
         // `database.url` / `database.ownerUrl`, the same database for both roles.
         ...(databases?.sql ? { NSC__DATABASE__URL: databases.sql.url } : {}),
         ...(databases?.sql?.ownerUrl ? { NSC__DATABASE__OWNER_URL: databases.sql.ownerUrl } : {}),
+        // An engine only the shell or the API's .env names: a ticket worktree has no .env, and
+        // nest-server would fall back to its default engine (typeorm) for a kysely/drizzle project.
+        ...(databases?.sql?.sqlEngine ? { NSC__DATABASE__SQL_ENGINE: databases.sql.sqlEngine } : {}),
       },
       internalPort: apiInternalPort,
     },

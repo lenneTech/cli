@@ -4,12 +4,32 @@ import { join } from 'path';
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
 import { fetchCheckWrapperRelease } from '../../lib/check-wrapper-release';
 import { addToGitignore } from '../../lib/dev-patches';
+import { failRun } from '../../lib/fail-run';
 import { detectFrameworkMode, isVendoredProject } from '../../lib/framework-detection';
 import { detectFrontendFramework } from '../../lib/frontend-kind';
 import { healCheckWrapper } from '../../lib/heal-check-wrapper';
 import { healDangerousOxlintFixFlags, healOxlintrcFilename } from '../../lib/heal-oxlintrc';
 import { healVendorMigrateStore, healVendorTsCompiler } from '../../lib/heal-vendor-migrate-store';
-import { healVendorClaudeMd } from '../../lib/vendor-claude-md';
+import { findUnknownOptions, formatUnknownOptions } from '../../lib/unknown-options';
+import { findDisplacedVendorNotices, findVendorRemovalRemnants, healVendorClaudeMd } from '../../lib/vendor-claude-md';
+
+/**
+ * Flags of `lt fullstack update`. The command writes files (see the self-heal steps), so a flag it
+ * does not know is refused instead of ignored: `--dry-run`, which `convert-mode` has, used to run
+ * every repair for real (see unknown-options.ts).
+ */
+export const help = {
+  description: 'Show the mode-specific update instructions and repair generated scaffolding',
+  name: 'update',
+  options: [
+    {
+      description: 'Path to the api project (default: projects/api, packages/api, or the current directory)',
+      flag: '--api',
+      required: false,
+      type: 'string',
+    },
+  ],
+};
 
 /**
  * Update a fullstack workspace — mode-aware.
@@ -41,8 +61,17 @@ const NewCommand: GluegunCommand = {
   run: async (toolbox: ExtendedGluegunToolbox) => {
     const {
       filesystem,
-      print: { colors, info, success, warning },
+      parameters,
+      print: { colors, error, info, success, warning },
     } = toolbox;
+
+    const declaredFlags = help.options.map((option) => option.flag);
+    const unknownFlags = findUnknownOptions(parameters.options, declaredFlags);
+    if (unknownFlags.length > 0) {
+      error(formatUnknownOptions(unknownFlags, declaredFlags));
+      failRun(toolbox);
+      return 'fullstack update: unknown option';
+    }
 
     info('');
     info(colors.bold('Fullstack Update'));
@@ -190,19 +219,43 @@ const NewCommand: GluegunCommand = {
     // `projects/app/CLAUDE.md`, and the monorepo root `CLAUDE.md` (the entry
     // point Claude reads first). Idempotent: a no-op when already correct.
     const isWorkspace = apiDir !== cwd || (!!appDir && appDir !== cwd);
-    const changedClaudeMd = healVendorClaudeMd(filesystem, {
+    const noticeState = {
       apiDir,
       appDir,
       backendVendor: mode === 'vendor',
       frontendKind: appFramework?.kind,
       frontendVendor: appFramework?.mode === 'vendor',
       workspaceRoot: isWorkspace ? cwd : undefined,
-    });
+    };
+    const changedClaudeMd = healVendorClaudeMd(filesystem, noticeState);
     if (changedClaudeMd.length > 0) {
       info('');
       success(`  Synced vendor notice in ${changedClaudeMd.length} CLAUDE.md file(s):`);
       for (const changedPath of changedClaudeMd) {
         info(`    ${changedPath}`);
+      }
+    }
+    // lt CLI 1.29.0–1.60.2 took nest-server-starter's prose mention of the marker for a block and
+    // replaced the text from there to the next `---` (a table separator row): with the notice in
+    // vendor mode, with nothing in npm mode, in `lt fullstack init` too. That text is not in the file
+    // any more, so it is reported, not repaired.
+    const displacedNotices = findDisplacedVendorNotices(filesystem, noticeState);
+    const damagedFiles = [...new Set([...displacedNotices, ...findVendorRemovalRemnants(filesystem, noticeState)])];
+    if (damagedFiles.length > 0) {
+      info('');
+      warning('  Text lost to an earlier lt CLI (1.29.0 to 1.60.2) in:');
+      for (const damagedPath of damagedFiles) {
+        const note = displacedNotices.includes(damagedPath) ? ' (with a misplaced vendor notice)' : '';
+        warning(`    ${damagedPath}${note}`);
+      }
+      info('  In projects/api/CLAUDE.md everything after "… also prepends a `" up to the table under');
+      info('  "Framework source files" is missing (about 45 lines, including the Vendor Modification Policy).');
+      info(
+        "  Copy it from the starter's CLAUDE.md (https://github.com/lenneTech/nest-server-starter/blob/main/CLAUDE.md);",
+      );
+      info('  git has it only if a commit predates the damage, and `lt fullstack init` committed it damaged.');
+      if (displacedNotices.length > 0) {
+        info('  Delete the misplaced notice as well: the correct notice is at the top of the file.');
       }
     }
 

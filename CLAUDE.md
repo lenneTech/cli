@@ -1994,6 +1994,21 @@ session, 2026-11-04). `src/lib/dev-sql.ts` closes it. What it had to get right:
   literal in `config.env.ts`, read from the AST so the starter's commented-out example does not count.
   Verified against nest-server's own `getEnvironmentConfig`: both variables land in
   `database.url` / `.ownerUrl` whether the config holds a string or an object, `sqlEngine` survives.
+- **nest-server-starter's PostgreSQL variant has no URL to find** (DEV-3851, 2026-11-27):
+  `PROJECT_SQL_ENGINE` (or `NSC__DATABASE__SQL_ENGINE` alone) switches it, and `localDatabase()`
+  builds both URLs from `LOCAL_POSTGRES` and the `local` block's `dbName`. Up to 1.60.2 that read as
+  MongoDB, and every stack, `lt dev test` (`NODE_ENV=local`) included, ran on the developer's
+  `<project>-local` (found in BNE, DEV-4429). `readConfigDatabase` reads the three names (the
+  starter documents them as a contract in its JSDoc above `PROJECT_SQL_ENGINE`; a cross-repo test
+  in `dev-sql.test.ts` reads the sibling checkout). URLs from the environment win, never half from
+  each. MongoDB stays as the extra source only when `database.models` routes a model to
+  `mongoose`: the starter drops an exported `NSC__MONGOOSE__URI` otherwise. An engine only the
+  environment names is exported as `NSC__DATABASE__SQL_ENGINE` (a worktree has no `.env`). A
+  project with none of the names keeps the detection above.
+- **No owner URL, no stack database of its own.** With `database.url` alone nest-server creates no
+  table (verify-only, `sql-schema.shared.ts`), so a database `lt dev` derives for a ticket or test
+  stack would stay empty and the boot would stop. `planStackDatabases` reports that as `sqlProblem`
+  for every stack except the base dev stack, whose configured database is migrated already.
 - **Exporting `NSC__MONGOOSE__URI` is not harmless on SQL.** The env merge makes `mongoose` explicit,
   and nest-server then opens MongoDB as the extra source `mongoose` (measured: sources
   `['default','mongoose']` instead of `['default']`). An API on SQL alone — no `mongoose` property in
@@ -2209,6 +2224,26 @@ native binary that downloads the pinned version as another native binary, which 
 blocked (DEV-3320, CodeIntegrity event 3033); pnpm 11 from npm runs in the signed `node.exe`.
 `lt fullstack init` and `lt doctor` name a missing pnpm before the work starts; the git identity
 check stays in `git-identity.ts`. Ported 2026-11-25 from the Windows workshop branch.
+
+### A marker is a line, not a substring — documentation quotes it <!-- Added: 2026-11-27 -->
+`vendor-claude-md.ts` found its notice block with `content.includes(marker)` and replaced it
+with a regex from the marker to the first `---` anywhere. nest-server-starter's CLAUDE.md has
+named `<!-- lt-vendor-marker -->` in prose since 2026-04 ("the CLI also prepends a … block"), and
+a Markdown table separator (`|-----|`) contains `---`. So conversion skipped the notice ("already
+there"), and every heal, `lt fullstack init` included since 1.29.0, replaced the ~45 lines from
+the mention to the table under "Framework source files": with the notice in vendor mode, with
+NOTHING in npm mode (the heal removes the notice there, and `removeVendorBlock` had the same
+match). The Vendor Modification Policy was missing in every project from `init`, both modes
+(reported from BNE, DEV-4429; npm-mode cuts in lt-radar and showroom, already in their initial
+commit). Now the marker counts only as a whole line outside fenced code, the end only as a `---`
+line, and a block without its rule is left alone. A file damaged before is reported by
+`lt fullstack update`, not repaired, since the text is not in the file any more:
+`hasDisplacedVendorBlock` finds the vendor shape (a line ending in the marker, then the notice),
+`hasVendorRemovalRemnant` the npm shape (an opening backtick running straight into the rest of
+the separator row).
+**Rule:** when the CLI finds its own generated region in a file humans and templates also
+write, anchor marker and end to whole lines, and test against the real template text, not
+only against output the CLI wrote itself.
 
 ### Running lt CLI Commands (AI Agent Usage)
 When executing `lt` commands, prefer explicit parameters over interactive prompts where possible. The CLI will show a hint in non-interactive mode, but you can avoid it by providing the required flags:

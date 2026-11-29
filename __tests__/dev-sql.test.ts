@@ -1,5 +1,14 @@
 import { execFileSync } from 'child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -26,6 +35,10 @@ import {
 } from '../src/lib/dev-sql';
 import { registryDbUrls } from '../src/lib/dev-state';
 import { mainCheckoutApiDir } from '../src/lib/dev-ticket';
+
+/** The real starter, for the contract test; gated like the other sibling-checkout tests (adopt-upstream-*.test.ts). */
+const STARTER_CONFIG = join(__dirname, '..', '..', 'nest-server-starter', 'src', 'config.env.ts');
+const itStarterSibling = existsSync(STARTER_CONFIG) || process.env.LT_DRIFT_STRICT === '1' ? test : test.skip;
 
 const identity: DevIdentity = {
   root: '/tmp/fake',
@@ -57,6 +70,45 @@ const base = {
   },
 };
 export const config = { local: localConfig('local', { dbName: 'shop-local' }) };
+`;
+
+/**
+ * nest-server-starter's PostgreSQL variant (DEV-3851, 2026-11-27), reduced to what decides the database: no URL literal,
+ * `localDatabase()` builds both URLs from `LOCAL_POSTGRES` and the env's `dbName` once `PROJECT_SQL_ENGINE` is set.
+ */
+const starterConfig = (engine: string): string => `
+const PROJECT_SQL_ENGINE: DatabaseSqlEngine | undefined = ${engine};
+const LOCAL_POSTGRES = {
+  app: 'nest_app:nest-app-secret',
+  host: '127.0.0.1:5433',
+  owner: 'nest_owner:nest-owner-secret',
+};
+const DATABASE_ENV_VARS = ['NSC__DATABASE__URL', 'NSC__DATABASE__OWNER_URL', 'NSC__DATABASE__SQL_ENGINE'];
+function localDatabase(dbName: string): IServerOptions['database'] | undefined {
+  if (!PROJECT_SQL_ENGINE && !DATABASE_ENV_VARS.some((name) => process.env[name])) {
+    return undefined;
+  }
+  if (process.env.NSC__DATABASE__URL || process.env.NSC__DATABASE__OWNER_URL) {
+    return { sqlEngine: PROJECT_SQL_ENGINE };
+  }
+  return {
+    ownerUrl: \`postgres://\${LOCAL_POSTGRES.owner}@\${LOCAL_POSTGRES.host}/\${dbName}\`,
+    sqlEngine: PROJECT_SQL_ENGINE,
+    url: \`postgres://\${LOCAL_POSTGRES.app}@\${LOCAL_POSTGRES.host}/\${dbName}\`,
+  };
+}
+function localConfig(envName: string, options: { dbName: string }): Partial<IServerOptions> {
+  const database = localDatabase(options.dbName);
+  return {
+    ...(database ? { database } : {}),
+    ...(database ? {} : { mongoose: { uri: process.env.NSC__MONGOOSE__URI || \`mongodb://127.0.0.1/\${options.dbName}\` } }),
+  };
+}
+export const config = {
+  local: localConfig('local', { config: { permissions: { role: false } }, dbName: 'shop-local' }),
+  e2e: localConfig('e2e', { dbName: 'shop-e2e' }),
+  production: { ...(PROJECT_SQL_ENGINE ? { database: { sqlEngine: PROJECT_SQL_ENGINE } } : {}) },
+};
 `;
 
 let dir: string;
@@ -253,7 +305,8 @@ describe('dev-sql / detectDatabaseSetup', () => {
 
   test("a worktree without a .env reads the main checkout's, its own .env still wins", () => {
     const main = apiProject({
-      '.env': 'NSC__DATABASE__URL=postgres://app@127.0.0.1/shop\n',
+      '.env':
+        'NSC__DATABASE__URL=postgres://app@127.0.0.1/shop\nNSC__DATABASE__OWNER_URL=postgres://owner@127.0.0.1/shop\n',
       'src/config.env.ts': 'export default { local: {} };',
     });
     // git checks out no ignored file, so a ticket worktree has config.env.ts but no .env
@@ -296,7 +349,166 @@ describe('dev-sql / detectDatabaseSetup', () => {
   });
 });
 
+describe('dev-sql / detectDatabaseSetup — nest-server-starter PostgreSQL variant', () => {
+  const STARTER_URL = 'postgres://nest_app:nest-app-secret@127.0.0.1:5433/shop-local';
+  const STARTER_OWNER_URL = 'postgres://nest_owner:nest-owner-secret@127.0.0.1:5433/shop-local';
+
+  test('PROJECT_SQL_ENGINE undefined: MongoDB, as before', () => {
+    const api = apiProject({ 'src/config.env.ts': starterConfig('undefined') });
+    expect(detectDatabaseSetup(api, {})).toEqual({ mongo: true, sql: null, sqlProblem: null });
+  });
+
+  test('PROJECT_SQL_ENGINE set: both URLs from LOCAL_POSTGRES and the local dbName, and no MongoDB', () => {
+    const api = apiProject({ 'src/config.env.ts': starterConfig("'typeorm'") });
+    expect(detectDatabaseSetup(api, {})).toEqual({
+      mongo: false,
+      sql: {
+        driver: 'postgres',
+        origin: 'LOCAL_POSTGRES in src/config.env.ts',
+        ownerUrl: STARTER_OWNER_URL,
+        url: STARTER_URL,
+      },
+      sqlProblem: null,
+    });
+    // `lt dev test` and every ticket get a database of their own on the same server
+    const test = planStackDatabases({ apiDir: api, dbName: 'shop-test', keepConfiguredSqlDb: false });
+    expect(test.sql?.url).toBe('postgres://nest_app:nest-app-secret@127.0.0.1:5433/shop-test');
+    expect(test.sql?.ownerUrl).toBe('postgres://nest_owner:nest-owner-secret@127.0.0.1:5433/shop-test');
+    expect(test.mongo).toBe(false);
+    expect(planStackDatabases({ apiDir: api, dbName: 'x', keepConfiguredSqlDb: true }).sql?.name).toBe('shop-local');
+  });
+
+  test('NSC__DATABASE__SQL_ENGINE alone switches it on, from the shell or the .env', () => {
+    const api = apiProject({ 'src/config.env.ts': starterConfig('undefined') });
+    expect(detectDatabaseSetup(api, { NSC__DATABASE__SQL_ENGINE: 'kysely' }).sql?.url).toBe(STARTER_URL);
+    const withEnv = apiProject({
+      '.env': 'NSC__DATABASE__SQL_ENGINE=drizzle\n',
+      'src/config.env.ts': starterConfig('undefined'),
+    });
+    expect(detectDatabaseSetup(withEnv, {}).sql?.url).toBe(STARTER_URL);
+  });
+
+  test('an engine only the environment names reaches every stack, also one without the .env', () => {
+    const api = apiProject({
+      '.env': 'NSC__DATABASE__SQL_ENGINE=kysely\n',
+      'src/config.env.ts': starterConfig('undefined'),
+    });
+    const databases = planStackDatabases({ apiDir: api, dbName: 'shop-2314', keepConfiguredSqlDb: false });
+    expect(databases.sql?.sqlEngine).toBe('kysely');
+    const env = buildDevEnv({ apiInternalPort: 4010, appInternalPort: 4011, databases, dbName: 'shop-2314', identity });
+    expect(env.api.env.NSC__DATABASE__SQL_ENGINE).toBe('kysely');
+    expect(env.app.env.NSC__DATABASE__SQL_ENGINE).toBeUndefined();
+    // the literal reaches the config by itself; nothing to export
+    const literal = apiProject({ 'src/config.env.ts': starterConfig("'drizzle'") });
+    expect(
+      planStackDatabases({ apiDir: literal, dbName: 'x-1', keepConfiguredSqlDb: false }).sql?.sqlEngine,
+    ).toBeUndefined();
+  });
+
+  test('a project from before the switch keeps the old detection, also with NSC__DATABASE__SQL_ENGINE set', () => {
+    const api = apiProject({ 'src/config.env.ts': MONGO_CONFIG });
+    expect(detectDatabaseSetup(api, { NSC__DATABASE__SQL_ENGINE: 'typeorm' })).toEqual({
+      mongo: true,
+      sql: null,
+      sqlProblem: null,
+    });
+    const literal = apiProject({ 'src/config.env.ts': SQL_ONLY_CONFIG });
+    expect(detectDatabaseSetup(literal, {}).sql?.origin).toBe('database.url in src/config.env.ts');
+  });
+
+  test('URLs from the environment win over LOCAL_POSTGRES, and never half from each', () => {
+    const api = apiProject({
+      '.env': 'NSC__DATABASE__URL=postgres://env_app@127.0.0.1:5433/envdb\n',
+      'src/config.env.ts': starterConfig("'typeorm'"),
+    });
+    const setup = detectDatabaseSetup(api, {});
+    expect(setup.sql?.url).toBe('postgres://env_app@127.0.0.1:5433/envdb');
+    expect(setup.sql?.ownerUrl).toBeUndefined();
+  });
+
+  test('a model routed to mongoose keeps MongoDB; a NSC__MONGOOSE__URI the starter drops does not', () => {
+    const routed = starterConfig("'typeorm'").replace(
+      'sqlEngine: PROJECT_SQL_ENGINE,\n    url:',
+      "models: { Audit: 'mongoose' },\n    sqlEngine: PROJECT_SQL_ENGINE,\n    url:",
+    );
+    // both sources: SQL stays the default source, MongoDB is kept as the source `mongoose`
+    const both = detectDatabaseSetup(apiProject({ 'src/config.env.ts': routed }), {});
+    expect(both.mongo).toBe(true);
+    expect(both.sql?.url).toBe(STARTER_URL);
+    const env = buildDevEnv({
+      apiInternalPort: 4010,
+      appInternalPort: 4011,
+      databases: planStackDatabases({
+        apiDir: apiProject({ 'src/config.env.ts': routed }),
+        dbName: 'shop-test',
+        keepConfiguredSqlDb: false,
+      }),
+      dbName: 'shop-test',
+      identity,
+    });
+    expect(env.api.env.NSC__DATABASE__URL).toBe('postgres://nest_app:nest-app-secret@127.0.0.1:5433/shop-test');
+    expect(env.api.env.NSC__MONGOOSE__URI).toBe('mongodb://127.0.0.1/shop-test');
+    const withUri = apiProject({
+      '.env': 'NSC__MONGOOSE__URI=mongodb://localhost:27017/shop-production\n',
+      'src/config.env.ts': starterConfig("'typeorm'"),
+    });
+    expect(detectDatabaseSetup(withUri, { NSC__MONGOOSE__URI: 'mongodb://127.0.0.1/x' }).mongo).toBe(false);
+  });
+
+  test('an engine without readable LOCAL_POSTGRES or dbName is a problem, never MongoDB', () => {
+    const noRoles = starterConfig("'typeorm'").replace("host: '127.0.0.1:5433'", 'host: process.env.PGHOST_PORT');
+    const setup = detectDatabaseSetup(apiProject({ 'src/config.env.ts': noRoles }), {});
+    expect(setup.sql).toBeNull();
+    expect(setup.mongo).toBe(false);
+    expect(setup.sqlProblem).toMatch(/PROJECT_SQL_ENGINE/);
+    expect(setup.sqlProblem).toMatch(/NSC__DATABASE__URL/);
+  });
+
+  test('the CLAUDE.md block names the SQL database, not MongoDB', () => {
+    const api = apiProject({ 'src/config.env.ts': starterConfig("'typeorm'") });
+    const file = join(dir, 'CLAUDE.md');
+    writeFileSync(file, '# Project\n');
+    patchClaudeMd(file, {
+      databases: planStackDatabases({ apiDir: api, dbName: 'shop-local', keepConfiguredSqlDb: true }),
+      dbName: 'shop-local',
+      identity,
+    });
+    const block = readFileSync(file, 'utf8');
+    expect(block).toContain('PostgreSQL `shop-local`');
+    expect(block).toContain('`NSC__DATABASE__URL`, `NSC__DATABASE__OWNER_URL`');
+    expect(block).not.toContain('mongodb://');
+    expect(block).not.toContain('NSC__MONGOOSE__URI');
+  });
+
+  // The contract with the real starter: when nest-server-starter renames one of the three names
+  // the CLI reads, this fails instead of every lt dev stack silently sharing the developer's database.
+  itStarterSibling('reads the real nest-server-starter config.env.ts once PROJECT_SQL_ENGINE is set', () => {
+    const real = readFileSync(STARTER_CONFIG, 'utf8');
+    const switched = real.replace(
+      /const PROJECT_SQL_ENGINE: DatabaseSqlEngine \| undefined = undefined;/,
+      "const PROJECT_SQL_ENGINE: DatabaseSqlEngine | undefined = 'typeorm';",
+    );
+    expect(switched).not.toBe(real);
+    expect(detectDatabaseSetup(apiProject({ 'src/config.env.ts': real }), {}).sql).toBeNull();
+    const setup = detectDatabaseSetup(apiProject({ 'src/config.env.ts': switched }), {});
+    expect(setup.sqlProblem).toBeNull();
+    expect(setup.mongo).toBe(false);
+    expect(setup.sql?.origin).toBe('LOCAL_POSTGRES in src/config.env.ts');
+    expect(setup.sql?.url).toMatch(/^postgres:\/\/[^@]+@127\.0\.0\.1:\d+\/[a-z0-9-]+-local$/);
+    expect(setup.sql?.ownerUrl).toMatch(/^postgres:\/\/[^@]+@127\.0\.0\.1:\d+\/[a-z0-9-]+-local$/);
+  });
+});
+
 describe('dev-sql / planStackDatabases', () => {
+  test('without an owner role only the configured database is used: nest-server creates no table in a new one', () => {
+    const api = apiProject({ '.env': 'NSC__DATABASE__URL=postgres://app@127.0.0.1:5432/shop\n' });
+    expect(planStackDatabases({ apiDir: api, dbName: 'shop-local', keepConfiguredSqlDb: true }).sql?.name).toBe('shop');
+    const ticket = planStackDatabases({ apiDir: api, dbName: 'shop-2314', keepConfiguredSqlDb: false });
+    expect(ticket.sql).toBeNull();
+    expect(ticket.sqlProblem).toMatch(/names no owner role/);
+    expect(ticket.sqlProblem).toMatch(/NSC__DATABASE__OWNER_URL/);
+  });
+
   test('the base dev stack keeps the configured database; a ticket stack gets its own', () => {
     const api = apiProject({ 'src/config.env.ts': SQL_ONLY_CONFIG });
     const base = planStackDatabases({ apiDir: api, dbName: 'shop-local', keepConfiguredSqlDb: true });

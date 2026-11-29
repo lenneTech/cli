@@ -61,3 +61,35 @@ describe('convert-mode commands', () => {
     }
   });
 });
+
+describe('lt fullstack update', () => {
+  // The command writes files (vendor notices, check wrapper, migrate store, .gitignore). Before it
+  // refused unknown flags, `--dry-run --noConfirm` (convert-mode has --dry-run, update has not) ran
+  // every repair for real.
+  test('declares every flag it reads', () => {
+    const source = readFileSync(join(__dirname, '..', 'src', 'commands', 'fullstack', 'update.ts'), 'utf8');
+    const helpBlock = source.slice(source.indexOf('export const help'), source.indexOf('\n};', source.indexOf('export const help')));
+    const declared = [...helpBlock.matchAll(/flag: '--([^']+)'/g)].map((m) => m[1]);
+    const read = [...source.matchAll(/\bparameters\.options(?:\.([a-zA-Z]+)|\['([a-z-]+)'\])/g)]
+      .map((m) => m[1] ?? m[2])
+      .filter((name) => name !== 'fromGluegunMenu');
+    expect(read).toContain('api');
+    expect(findUnknownOptions(Object.fromEntries(read.map((name) => [name, true])), declared)).toEqual([]);
+  });
+
+  test('lt fullstack update --dry-run exits 1 and changes nothing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lt-update-flags-'));
+    try {
+      const result = spawnSync(
+        process.execPath,
+        [join(__dirname, '..', 'bin', 'lt'), 'fullstack', 'update', '--dry-run', '--noConfirm'],
+        { cwd: dir, encoding: 'utf8', timeout: 120000 },
+      );
+      expect(result.status).toBe(1);
+      expect(`${result.stdout}${result.stderr}`).toContain('Unknown option: --dry-run. Nothing was changed.');
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+});

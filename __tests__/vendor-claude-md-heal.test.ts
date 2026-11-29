@@ -5,6 +5,9 @@ const { filesystem } = require('gluegun');
 
 import {
   BACKEND_VENDOR_MARKER,
+  buildBackendVendorBlock,
+  findDisplacedVendorNotices,
+  findVendorRemovalRemnants,
   FRONTEND_VENDOR_MARKER,
   healVendorClaudeMd,
   ROOT_VENDOR_MARKER,
@@ -97,6 +100,55 @@ describe('healVendorClaudeMd (workspace sync)', () => {
     expect(read('projects/api/CLAUDE.md')).toContain('/lt-dev:backend:update-nest-server-core');
   });
 
+  it('prepends the notice to a starter CLAUDE.md that names the marker in prose, and keeps its text', () => {
+    // nest-server-starter's CLAUDE.md since 2026-04; up to 1.60.2 `lt fullstack init` and `update`
+    // replaced everything from this mention up to the next table's separator row.
+    const starter = [
+      '# nest-server-starter',
+      '',
+      '  vendor mode the CLI also prepends a `<!-- lt-vendor-marker -->`',
+      '  block at the top of this CLAUDE.md at init time.',
+      '',
+      '### Vendor Modification Policy',
+      '',
+      '| File | Purpose |',
+      '|------|---------|',
+      '',
+    ].join('\n');
+    const apiMd = filesystem.path(root, 'projects', 'api', 'CLAUDE.md');
+    filesystem.write(apiMd, starter);
+    expect(healVendorClaudeMd(filesystem, state(true, false))).toContain(apiMd);
+    expect(read('projects/api/CLAUDE.md')).toBe(buildBackendVendorBlock() + starter);
+    expect(healVendorClaudeMd(filesystem, state(true, false))).toEqual([]);
+    expect(findDisplacedVendorNotices(filesystem, state(true, false))).toEqual([]);
+  });
+
+  it('reports a CLAUDE.md an earlier CLI damaged, without editing it beyond the prepended notice', () => {
+    const damaged = `# API\n\n  prepends a \`${buildBackendVendorBlock()}------|\n| a | b |\n`;
+    const apiMd = filesystem.path(root, 'projects', 'api', 'CLAUDE.md');
+    filesystem.write(apiMd, damaged);
+    expect(findDisplacedVendorNotices(filesystem, state(true, false))).toEqual([apiMd]);
+    healVendorClaudeMd(filesystem, state(true, false));
+    expect(read('projects/api/CLAUDE.md')).toBe(buildBackendVendorBlock() + damaged);
+    expect(findDisplacedVendorNotices(filesystem, state(true, false))).toEqual([apiMd]);
+  });
+
+  it('reports a CLAUDE.md an earlier CLI cut in npm mode, and leaves it as it is', () => {
+    // The old removeVendorBlock took the prose mention for a block and deleted up to the `---` in
+    // the table separator row, without putting a notice there (lt-radar, showroom).
+    const damaged = '# API\n\n  vendor mode the CLI also prepends a `---|---------|\n| a | b |\n';
+    const apiMd = filesystem.path(root, 'projects', 'api', 'CLAUDE.md');
+    filesystem.write(apiMd, damaged);
+    expect(findVendorRemovalRemnants(filesystem, state(false, false))).toEqual([apiMd]);
+    expect(findDisplacedVendorNotices(filesystem, state(false, false))).toEqual([]);
+    expect(healVendorClaudeMd(filesystem, state(false, false))).not.toContain(apiMd);
+    expect(read('projects/api/CLAUDE.md')).toBe(damaged);
+    // Converted to vendor mode later (lt-crm): the notice goes on top, the damage is still reported.
+    healVendorClaudeMd(filesystem, state(true, false));
+    expect(read('projects/api/CLAUDE.md')).toBe(buildBackendVendorBlock() + damaged);
+    expect(findVendorRemovalRemnants(filesystem, state(true, false))).toEqual([apiMd]);
+  });
+
   it('skips CLAUDE.md files that do not exist', () => {
     filesystem.remove(filesystem.path(root, 'projects', 'app', 'CLAUDE.md'));
     const changed = healVendorClaudeMd(filesystem, state(true, true));
@@ -127,4 +179,3 @@ describe('healVendorClaudeMd (workspace sync)', () => {
     }
   });
 });
-

@@ -17,10 +17,19 @@
  * The root block is new: Claude often reads the monorepo root CLAUDE.md first,
  * so it needs a short pointer to the per-subproject vendor docs.
  *
- * Each block starts with its HTML marker comment and ends with a `---`
- * horizontal rule, so {@link upsertVendorBlock} / {@link removeVendorBlock} can
- * find and replace exactly the generated region without touching hand-written
- * content below it.
+ * Each block starts with its HTML marker comment on a line of its own and ends
+ * with the next `---` line (a horizontal rule), so {@link upsertVendorBlock} /
+ * {@link removeVendorBlock} can find and replace exactly the generated region
+ * without touching hand-written content below it.
+ *
+ * Both are recognised only as whole lines outside fenced code: nest-server-starter's
+ * CLAUDE.md names the backend marker in prose (`… prepends a \`<!-- lt-vendor-marker -->\``),
+ * and a Markdown table separator (`|-----|`) contains `---`. Up to 1.60.2 the
+ * check was `content.includes(marker)` plus a regex ending at the first `---`
+ * anywhere: the prose mention counted as an existing block, the notice was never
+ * prepended, and every heal (`lt fullstack init` included) replaced the ~45 lines
+ * between the mention and the next table with the notice.
+ * {@link hasDisplacedVendorBlock} recognises that damage.
  */
 
 import { agentDocFiles } from './dev-patches';
@@ -54,6 +63,28 @@ export interface VendorClaudeMdState {
   frontendVendor: boolean;
   /** Monorepo root dir (contains the workspace CLAUDE.md), if this is a workspace. */
   workspaceRoot?: string;
+}
+
+/** A generated block's position in a file. */
+interface BlockSpan {
+  /** Past the closing `---` line and the blank lines after it; `null` when no closing rule follows. */
+  end: null | number;
+  /** Start of the marker line. */
+  start: number;
+}
+
+/** One line of a file: `text` without its line ending, `end` past it. */
+interface Line {
+  end: number;
+  start: number;
+  text: string;
+}
+
+/** A notice file of the workspace with the block it should carry (`null`: none). */
+interface NoticeTarget {
+  block: null | string;
+  marker: string;
+  path: string;
 }
 
 /**
@@ -235,9 +266,64 @@ export function buildRootVendorBlock(opts: {
   return block(lines);
 }
 
-/** True when `content` already contains the given vendor marker. */
+/**
+ * CLAUDE.md / AGENTS.md files of the workspace that carry a notice an earlier CLI wrote into the
+ * middle of the text ({@link hasDisplacedVendorBlock}). The text it replaced cannot be recovered
+ * from the file, so the caller reports these files instead of editing them.
+ * @returns the affected file paths
+ */
+export function findDisplacedVendorNotices(fs: VendorClaudeMdFs, state: VendorClaudeMdState): string[] {
+  return noticeTargets(state)
+    .filter(({ marker, path }) => fs.exists(path) && hasDisplacedVendorBlock(fs.read(path) || '', marker))
+    .map(({ path }) => path);
+}
+
+/**
+ * CLAUDE.md / AGENTS.md files of the workspace from which an earlier CLI deleted text without putting
+ * a notice in its place ({@link hasVendorRemovalRemnant}). Like {@link findDisplacedVendorNotices},
+ * the caller reports these files instead of editing them.
+ * @returns the affected file paths
+ */
+export function findVendorRemovalRemnants(fs: VendorClaudeMdFs, state: VendorClaudeMdState): string[] {
+  return noticeTargets(state)
+    .filter(({ path }) => fs.exists(path) && hasVendorRemovalRemnant(fs.read(path) || ''))
+    .map(({ path }) => path);
+}
+
+/**
+ * True when `content` carries a notice that lt CLI 1.29.0–1.60.2 wrote into the middle of a line:
+ * a line ending in the marker after other text (the prose mention it took for a block), followed
+ * by a notice heading. The text between that mention and the next `---` was replaced and is gone.
+ */
+export function hasDisplacedVendorBlock(content: string, marker: string): boolean {
+  const lines = proseLines(content);
+  return lines.some((line, index) => {
+    const text = line.text.trimEnd();
+    if (text === marker || !text.endsWith(marker)) {
+      return false;
+    }
+    const next = lines.slice(index + 1).find((candidate) => candidate.text.trim() !== '');
+    return next !== undefined && next.text.startsWith('# Vendor-Mode Notice');
+  });
+}
+
+/** True when `content` already contains the block of the given vendor marker. */
 export function hasVendorBlock(content: string, marker: string): boolean {
-  return content.includes(marker);
+  return findBlock(content, marker) !== null;
+}
+
+/**
+ * True when `content` shows what lt CLI 1.29.0–1.60.2 left where it removed a notice that was none.
+ * In npm mode the heal removes the notice instead of writing it, and it took nest-server-starter's
+ * prose mention of the marker for one: it deleted from there to the first `---`, which lies in a
+ * table separator row. The line of the mention then runs from an opening backtick straight into the
+ * rest of that row (``… prepends a `------|------|``), and the ~45 lines between are gone.
+ */
+export function hasVendorRemovalRemnant(content: string): boolean {
+  return proseLines(content).some((line) => {
+    const tail = /`([-|: ]+)$/.exec(line.text.trimEnd())?.[1];
+    return tail !== undefined && tail.includes('-') && tail.includes('|');
+  });
 }
 
 /**
@@ -254,10 +340,9 @@ export function hasVendorBlock(content: string, marker: string): boolean {
  */
 export function healVendorClaudeMd(fs: VendorClaudeMdFs, state: VendorClaudeMdState): string[] {
   const changed: string[] = [];
-
-  const apply = (path: string, marker: string, desiredBlock: null | string): void => {
+  for (const { block: desiredBlock, marker, path } of noticeTargets(state)) {
     if (!fs.exists(path)) {
-      return;
+      continue;
     }
     const content = fs.read(path) || '';
     const next = desiredBlock ? upsertVendorBlock(content, marker, desiredBlock) : removeVendorBlock(content, marker);
@@ -265,46 +350,7 @@ export function healVendorClaudeMd(fs: VendorClaudeMdFs, state: VendorClaudeMdSt
       fs.write(path, next);
       changed.push(path);
     }
-  };
-
-  // The paths come from `agentDocFiles`, which builds them with `join`: they are reported to the user
-  // and compared by callers, so they have to be the spelling the rest of the CLI produces
-  // (concatenating `/` onto a Windows directory yields `C:\ws\projects\api/CLAUDE.md`).
-  //
-  // CLAUDE.md and AGENTS.md alike (`agentDocFiles`): ng-base-starter keeps the two identical, and a
-  // notice in CLAUDE.md only made them differ in every vendored Angular app. Only files that really
-  // live in the project: a symlinked sub-project (`--frontend-link`, or a committed link) is skipped.
-  const docs = (dir: string): string[] => agentDocFiles(state.workspaceRoot ?? dir, [dir]);
-
-  if (state.apiDir) {
-    for (const path of docs(state.apiDir)) {
-      apply(path, BACKEND_VENDOR_MARKER, state.backendVendor ? buildBackendVendorBlock() : null);
-    }
   }
-
-  if (state.appDir) {
-    for (const path of docs(state.appDir)) {
-      apply(path, FRONTEND_VENDOR_MARKER, state.frontendVendor ? buildFrontendVendorBlock(state.frontendKind) : null);
-    }
-  }
-
-  if (state.workspaceRoot) {
-    const anyVendor = state.backendVendor || state.frontendVendor;
-    for (const path of docs(state.workspaceRoot)) {
-      apply(
-        path,
-        ROOT_VENDOR_MARKER,
-        anyVendor
-          ? buildRootVendorBlock({
-              backend: state.backendVendor,
-              frontend: state.frontendVendor,
-              frontendKind: state.frontendKind,
-            })
-          : null,
-      );
-    }
-  }
-
   return changed;
 }
 
@@ -313,33 +359,40 @@ export function healVendorClaudeMd(fs: VendorClaudeMdFs, state: VendorClaudeMdSt
  * Used during conversion so a hand-customized existing block is never clobbered.
  */
 export function insertVendorBlockIfMissing(content: string, marker: string, newBlock: string): string {
-  if (content.includes(marker)) {
+  if (hasVendorBlock(content, marker)) {
     return content;
   }
   return newBlock + content;
 }
 
 /**
- * Remove the generated block (marker through the first `---`) and trim leading
- * blank lines. Used when converting a project back to npm mode.
+ * Remove the generated block (marker line through the next `---` line) and trim
+ * leading blank lines. Used when converting a project back to npm mode. A block
+ * without its closing rule is left alone: where it ends is not known.
  */
 export function removeVendorBlock(content: string, marker: string): string {
-  if (!content.includes(marker)) {
+  const span = findBlock(content, marker);
+  if (!span || span.end === null) {
     return content;
   }
-  return content.replace(blockRegex(marker), '').replace(/^\n+/, '');
+  return (content.slice(0, span.start) + content.slice(span.end)).replace(/^(?:\r?\n)+/, '');
 }
 
 /**
  * Insert the block if missing, or replace the existing generated region with the
  * current canonical block (idempotent self-heal). Used by `lt fullstack update`
- * to bring pre-existing / drifted projects up to the current notice.
+ * to bring pre-existing / drifted projects up to the current notice. A block
+ * without its closing rule is left alone, like in {@link removeVendorBlock}.
  */
 export function upsertVendorBlock(content: string, marker: string, newBlock: string): string {
-  if (!content.includes(marker)) {
+  const span = findBlock(content, marker);
+  if (!span) {
     return newBlock + content;
   }
-  return content.replace(blockRegex(marker), newBlock);
+  if (span.end === null) {
+    return content;
+  }
+  return content.slice(0, span.start) + newBlock + content.slice(span.end);
 }
 
 /** Join block lines into the canonical `marker … --- ` shape (ends with `---\n\n`). */
@@ -347,17 +400,112 @@ function block(lines: string[]): string {
   // Blank line AFTER the `---` too, so the prepended block is separated from
   // the following template heading by an empty line — oxfmt requires a blank
   // line between a thematic break and a heading, otherwise `format:check`
-  // fails on a freshly vendored CLAUDE.md. blockRegex's `---\s*\n?` absorbs
-  // the extra newline, so removeVendorBlock stays round-trip-safe.
+  // fails on a freshly vendored CLAUDE.md. findBlock counts the blank lines
+  // after the rule to the block, so removeVendorBlock stays round-trip-safe.
   return [...lines, '', '---', '', ''].join('\n');
 }
 
-/** Build the regex that matches an existing block from its marker to the first `---`. */
-function blockRegex(marker: string): RegExp {
-  return new RegExp(`${escapeRegExp(marker)}[\\s\\S]*?---\\s*\\n?`);
+/**
+ * The block of `marker`: its marker on a line of its own up to the next `---` line, both outside
+ * fenced code. A mention of the marker in prose or in a code example is not a block.
+ */
+function findBlock(content: string, marker: string): BlockSpan | null {
+  const lines = proseLines(content);
+  const at = lines.findIndex((line) => line.text.trimEnd() === marker);
+  if (at === -1) {
+    return null;
+  }
+  const rule = lines.findIndex((line, index) => index > at && /^---[ \t]*$/.test(line.text));
+  if (rule === -1) {
+    return { end: null, start: lines[at].start };
+  }
+  let end = lines[rule].end;
+  for (let index = rule + 1; index < lines.length; index++) {
+    const line = lines[index];
+    if (line.start !== end || line.text.trim() !== '') {
+      break;
+    }
+    end = line.end;
+  }
+  return { end, start: lines[at].start };
 }
 
-/** Escape a string for safe use inside a RegExp. */
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Split `content` into lines with their offsets; a `\r` before the `\n` is not part of `text`. */
+function linesOf(content: string): Line[] {
+  const lines: Line[] = [];
+  let start = 0;
+  while (start < content.length) {
+    const newline = content.indexOf('\n', start);
+    const textEnd = newline === -1 ? content.length : newline;
+    const end = newline === -1 ? content.length : newline + 1;
+    lines.push({ end, start, text: content.slice(start, textEnd).replace(/\r$/, '') });
+    start = end;
+  }
+  return lines;
+}
+
+/**
+ * Notice files of the workspace with the block each should carry.
+ *
+ * The paths come from `agentDocFiles`, which builds them with `join`: they are reported to the user
+ * and compared by callers, so they have to be the spelling the rest of the CLI produces
+ * (concatenating `/` onto a Windows directory yields `C:\ws\projects\api/CLAUDE.md`).
+ *
+ * CLAUDE.md and AGENTS.md alike (`agentDocFiles`): ng-base-starter keeps the two identical, and a
+ * notice in CLAUDE.md only made them differ in every vendored Angular app. Only files that really
+ * live in the project: a symlinked sub-project (`--frontend-link`, or a committed link) is skipped.
+ */
+function noticeTargets(state: VendorClaudeMdState): NoticeTarget[] {
+  const docs = (dir: string): string[] => agentDocFiles(state.workspaceRoot ?? dir, [dir]);
+  const targets: NoticeTarget[] = [];
+  if (state.apiDir) {
+    const desired = state.backendVendor ? buildBackendVendorBlock() : null;
+    for (const path of docs(state.apiDir)) {
+      targets.push({ block: desired, marker: BACKEND_VENDOR_MARKER, path });
+    }
+  }
+  if (state.appDir) {
+    const desired = state.frontendVendor ? buildFrontendVendorBlock(state.frontendKind) : null;
+    for (const path of docs(state.appDir)) {
+      targets.push({ block: desired, marker: FRONTEND_VENDOR_MARKER, path });
+    }
+  }
+  if (state.workspaceRoot) {
+    const desired =
+      state.backendVendor || state.frontendVendor
+        ? buildRootVendorBlock({
+            backend: state.backendVendor,
+            frontend: state.frontendVendor,
+            frontendKind: state.frontendKind,
+          })
+        : null;
+    for (const path of docs(state.workspaceRoot)) {
+      targets.push({ block: desired, marker: ROOT_VENDOR_MARKER, path });
+    }
+  }
+  return targets;
+}
+
+/**
+ * The lines of `content` outside fenced code blocks (``` or ~~~), where a marker or a `---` is
+ * Markdown and not part of an example.
+ */
+function proseLines(content: string): Line[] {
+  const result: Line[] = [];
+  let fence: null | string = null;
+  for (const line of linesOf(content)) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.text);
+    if (fence !== null) {
+      if (match && match[1][0] === fence[0] && match[1].length >= fence.length && match[2].trim() === '') {
+        fence = null;
+      }
+      continue;
+    }
+    if (match) {
+      fence = match[1];
+      continue;
+    }
+    result.push(line);
+  }
+  return result;
 }

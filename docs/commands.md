@@ -526,13 +526,17 @@ lt dev up
 | `NSC__MONGOOSE__URI` | nest-server Mongoose URI — not for an API on SQL alone (see below) | `mongodb://127.0.0.1/crm-local` |
 | `NSC__DATABASE__URL` | nest-server `database.url` (API only, projects on PostgreSQL / MySQL / MariaDB) | the project's URL, database replaced: `postgres://crm_app:…@127.0.0.1:5432/crm-2314` |
 | `NSC__DATABASE__OWNER_URL` | nest-server `database.ownerUrl` (API only, when the project configures an owner) | `postgres://crm_owner:…@127.0.0.1:5432/crm-2314` |
+| `NSC__DATABASE__SQL_ENGINE` | nest-server `database.sqlEngine` (API only), when only the shell or the API's `.env` names the engine: a ticket worktree has no `.env`, and nest-server would fall back to `typeorm` | `kysely` |
 | `DATABASE_URL` | Postgres convenience URL for projects outside nest-server (nest-base); nest-server never reads it. Not set for a project on PostgreSQL / MySQL / MariaDB, where it would name a database that does not exist | `postgresql://crm-local:crm-local@localhost:5432/crm-local` |
 
 **Projects on PostgreSQL / MySQL / MariaDB (nest-server 12.1+).** `lt dev` recognises one by the
 SQL URL the API itself would use, in the API's own order: `NSC__DATABASE__URL` /
 `NSC__DATABASE__OWNER_URL` exported in the shell, then in the API's `.env`, then a `database` URL
 in `src/config.env.ts` (comments do not count, so the starter's commented-out example does not
-either). A `pg` or `mysql2` dependency alone is not a sign: an API may use them for something
+either). nest-server-starter's PostgreSQL variant has no URL literal: once `PROJECT_SQL_ENGINE` is
+set in `src/config.env.ts` (or `NSC__DATABASE__SQL_ENGINE` in the shell or `.env`), `lt dev` builds
+both URLs from `LOCAL_POSTGRES` and the `dbName` of the `local` block, as the starter's
+`localDatabase()` does, unless the environment names a URL. A `pg` or `mysql2` dependency alone is not a sign: an API may use them for something
 else. Each stack then gets its own database on the same server: same scheme, credentials, host and
 options, only the database name changes.
 
@@ -545,6 +549,10 @@ options, only the database name changes.
   owner therefore needs `CREATEDB` (PostgreSQL) or `CREATE` plus `GRANT OPTION` on the stack
   databases (MySQL / MariaDB, e.g. `GRANT ALL PRIVILEGES ON \`crm%\`.* TO … WITH GRANT OPTION`).
   The error names the missing privilege.
+- A stack database of its own needs an owner URL (`NSC__DATABASE__OWNER_URL` / `database.ownerUrl`).
+  Without one nest-server creates no table, so a new database would stay empty and stop the API's
+  boot. Then only the base dev stack runs on SQL (on the configured database); `lt dev test`
+  refuses, and a ticket stack shares the configured database with a warning.
 - `lt dev` uses the API's own `pg` / `mysql2` package. It creates and drops databases only on a
   server on this machine (`localhost`, `127.x`, `::1`, a socket), judged by the host the driver
   connects to: on PostgreSQL also a `host` / `hostaddr` in the URL's query, and `PGHOST` when the
@@ -1372,8 +1380,15 @@ Prints the mode-specific update entry points for backend and frontend — **and 
 
 **Usage:**
 ```bash
-lt fullstack update
+lt fullstack update [--api <path>]
 ```
+
+**Options:**
+| Option | Description |
+|--------|-------------|
+| `--api <path>` | Path to the api project (default: `projects/api`, `packages/api`, or the current directory) |
+
+Any other flag is refused with exit code 1 before anything is written. The command has no `--dry-run`: before, `--dry-run --noConfirm` ran every repair for real.
 
 **Self-heals** (each is idempotent and a no-op when nothing is wrong):
 
@@ -1381,7 +1396,7 @@ lt fullstack update
 |---|---|
 | `.gitignore` — adds `.lt-dev/` | Added after many projects were scaffolded |
 | `check` wrapper script (`scripts/check.mjs` + the modules it imports, workspace root only) | Projects predate it, and every lt-monorepo release brings a newer one. Compared with the newest lt-monorepo release tag, fetched from GitHub at run time; installed when the project's `@lt-check-wrapper` marker is older or missing. A newer wrapper, or a changed one of the same release, is kept. Without network the project keeps its wrapper and the command says so. `LT_CHECK_WRAPPER_SOURCE` (git URL or local path) points it at a mirror instead. |
-| Vendor `CLAUDE.md` | Same |
+| Vendor `CLAUDE.md` | Same. The notice block is recognised only by its marker on a line of its own, outside fenced code, and ends at the next `---` line. nest-server-starter's CLAUDE.md names the marker in prose: up to 1.60.2 that mention counted as the block, the notice was never prepended, and `lt fullstack init` and `update` replaced the text from the mention up to the next table (the Vendor Modification Policy) with the notice in vendor mode, and deleted it without a replacement in npm mode. The command now prepends the notice and names every file damaged either way; the lost text is not in the file, so it is restored by hand from the starter's CLAUDE.md (git has it only when a commit predates the damage, and `init` committed it damaged). |
 | `migrations-utils/migrate.js` | Written **once**, at vendor-conversion time. It is project scaffolding, not `src/core/`, so no update path ever revisits it — a project converted before the template stopped requiring `ts-node` unconditionally keeps the broken file forever, and every deployed container then dies with `Cannot find module 'ts-node'` before applying a single migration (silently, because the entrypoint degrades a migration failure to a warning on purpose). |
 | `migrations-utils/ts-compiler.js` | Also written once, at vendor-conversion time. The version earlier CLIs wrote let ts-node read the project's `tsconfig.json` and overrode only `module: commonjs`. On TypeScript 6 with `moduleResolution: nodenext` (what nest-server 12 recommends) that is TS5110, and every `migrate:*` run, including the one `pnpm start` begins with, fails before loading a migration. Replaced only when the file is byte-for-byte the version an earlier CLI generated; an edited file is left alone. The replacement hands over to the vendored core's own SWC loader (nest-server 12+, migration guide §14), so it keeps working after `ts-node` leaves the project. |
 

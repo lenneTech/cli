@@ -64,6 +64,11 @@ export interface SqlSource {
   origin: string;
   /** Owner role: creates and evolves the schema. Absent when the project configures none. */
   ownerUrl?: string;
+  /**
+   * The SQL engine when only `NSC__DATABASE__SQL_ENGINE` names it (shell or the API's `.env`). Exported to
+   * the API: a ticket worktree has no `.env`, and nest-server would fall back to its default engine.
+   */
+  sqlEngine?: string;
   /** Application role. */
   url: string;
 }
@@ -88,6 +93,8 @@ export interface StackSqlDatabase {
   driver: SqlDriver;
   name: string;
   ownerUrl?: string;
+  /** See {@link SqlSource.sqlEngine}. */
+  sqlEngine?: string;
   url: string;
 }
 
@@ -109,11 +116,33 @@ const PLACEHOLDER = '\u0000';
 /** Upper bound for one runner call: a server that accepts TCP but never answers must not hang `lt dev up`. */
 const RUNNER_TIMEOUT_MS = 20_000;
 
+/** What src/config.env.ts says about databases ({@link readConfigDatabase}). */
+interface ConfigDatabase {
+  /** `dbName` under the `local` environment. */
+  localDbName: null | string;
+  /** nest-server-starter's `const LOCAL_POSTGRES = { app, host, owner }`; a value that is no literal is null. */
+  localPostgres: LocalPostgresRoles | null;
+  /** A `models` map routes a model to the `mongoose` source. */
+  modelsToMongoose: boolean;
+  mongoose: boolean;
+  ownerUrls: ConfigUrl[];
+  /** nest-server-starter's `const PROJECT_SQL_ENGINE = '<engine>'`; null when `undefined`. */
+  sqlEngine: null | string;
+  urls: ConfigUrl[];
+}
+
 interface ConfigUrl {
   /** Under a property named `local` (the environment `lt dev` runs the API in). */
   local: boolean;
   /** The literal's text; a `${…}` substitution reads as {@link PLACEHOLDER}. */
   text: string;
+}
+
+/** `user:password` of both roles and `host:port`, as nest-server-starter's `LOCAL_POSTGRES` holds them. */
+interface LocalPostgresRoles {
+  app: null | string;
+  host: null | string;
+  owner: null | string;
 }
 
 /** One sentence that says what failed and what to do about it. */
@@ -167,13 +196,32 @@ export function detectDatabaseSetup(
   const ownerUrl = pickSqlUrl('NSC__DATABASE__OWNER_URL', baseEnv, dotEnv, dotEnvLabel, config.ownerUrls);
   const recognised = Boolean(url.value || url.problem || ownerUrl.value || ownerUrl.problem);
 
+  // nest-server-starter's PostgreSQL switch (DEV-3851): `PROJECT_SQL_ENGINE` in config.env.ts, or
+  // `NSC__DATABASE__SQL_ENGINE` alone, puts its local envs on SQL. With no URL in the environment
+  // its `localDatabase()` builds both from `LOCAL_POSTGRES` and the env's `dbName`, so there is no
+  // URL literal to find. Up to 1.60.2 that read as MongoDB: every stack, `lt dev test` included, ran on
+  // the developer's `<project>-local`.
+  // A project from before that switch names neither, and keeps the detection above unchanged.
+  const envEngine = baseEnv.NSC__DATABASE__SQL_ENGINE || dotEnv.NSC__DATABASE__SQL_ENGINE || null;
+  const engine = config.sqlEngine || envEngine;
+  const starterForm = config.localPostgres !== null || config.sqlEngine !== null;
+  const starterSql = config.localPostgres !== null && Boolean(engine || recognised);
+
   // MongoDB stays a source when the project configures `mongoose` itself (it becomes the extra
   // source `mongoose`) or sets its URI. Exporting `NSC__MONGOOSE__URI` to a project on SQL ALONE
   // would make `mongoose` explicit and open a MongoDB connection nobody configured (nest-server
-  // 12.1 migration guide §5), so the export follows the project's own choice.
-  const mongo =
-    !recognised || config.mongoose || Boolean(baseEnv.NSC__MONGOOSE__URI) || Boolean(dotEnv.NSC__MONGOOSE__URI);
+  // 12.1 migration guide §5), so the export follows the project's own choice. The starter's SQL
+  // envs configure no `mongoose` and drop an exported URI, unless `database.models` routes a model
+  // to it.
+  const mongo = starterSql
+    ? config.modelsToMongoose
+    : !recognised || config.mongoose || Boolean(baseEnv.NSC__MONGOOSE__URI) || Boolean(dotEnv.NSC__MONGOOSE__URI);
 
+  if (!recognised && engine && starterForm) {
+    const starter = starterSqlSource(config, engine);
+    if (starter.sql && envEngine) starter.sql.sqlEngine = envEngine;
+    return { mongo, ...starter };
+  }
   if (!recognised) return { mongo, sql: null, sqlProblem: null };
   const problem = url.problem ?? ownerUrl.problem;
   if (problem) return { mongo, sql: null, sqlProblem: problem };
@@ -188,6 +236,7 @@ export function detectDatabaseSetup(
   const driver = sqlDriverOf(url.value) as SqlDriver;
   const source: SqlSource = { driver, origin: url.origin, url: url.value };
   if (ownerUrl.value) source.ownerUrl = ownerUrl.value;
+  if (envEngine) source.sqlEngine = envEngine;
   return { mongo, sql: source, sqlProblem: null };
 }
 
@@ -316,6 +365,15 @@ export function planStackDatabases(args: {
     );
   }
 
+  // Without an owner role nest-server evolves no table: it only verifies them and stops the boot while
+  // a change is pending (sql-schema.shared.ts). The configured database is migrated already; a
+  // database of this stack's own would be empty, and the API would never come up.
+  if (!keepConfiguredSqlDb && !source.ownerUrl) {
+    return unisolated(
+      `the SQL configuration (${source.origin}) names no owner role: without NSC__DATABASE__OWNER_URL / database.ownerUrl nest-server creates no table, so a database of this stack's own would stay empty and stop the API's boot — set NSC__DATABASE__OWNER_URL next to NSC__DATABASE__URL`,
+    );
+  }
+
   const url = withSqlDatabaseName(source.url, name);
   const sql: StackSqlDatabase = {
     configuredName,
@@ -325,6 +383,7 @@ export function planStackDatabases(args: {
     url,
   };
   if (source.ownerUrl) sql.ownerUrl = withSqlDatabaseName(source.ownerUrl, name);
+  if (source.sqlEngine) sql.sqlEngine = source.sqlEngine;
   return { displayUrls: [sql.display, ...mongoDisplay], mongo: setup.mongo, sql, sqlProblem: null };
 }
 
@@ -481,8 +540,16 @@ function pickSqlUrl(
  * What src/config.env.ts says about databases, read from the AST: comments are not part of it, so
  * the starter's commented-out `database` example never counts.
  */
-function readConfigDatabase(file: string): { mongoose: boolean; ownerUrls: ConfigUrl[]; urls: ConfigUrl[] } {
-  const result = { mongoose: false, ownerUrls: [] as ConfigUrl[], urls: [] as ConfigUrl[] };
+function readConfigDatabase(file: string): ConfigDatabase {
+  const result: ConfigDatabase = {
+    localDbName: null,
+    localPostgres: null,
+    modelsToMongoose: false,
+    mongoose: false,
+    ownerUrls: [],
+    sqlEngine: null,
+    urls: [],
+  };
   if (!existsSync(file)) return result;
   let source: string;
   try {
@@ -516,13 +583,41 @@ function readConfigDatabase(file: string): { mongoose: boolean; ownerUrls: Confi
   const nameOf = (name: import('typescript').PropertyName): null | string =>
     ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : null;
 
+  const unwrap = (node: import('typescript').Expression): import('typescript').Expression =>
+    ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)
+      ? unwrap(node.expression)
+      : node;
+
   const visit = (node: import('typescript').Node, local: boolean): void => {
     let childLocal = local;
     if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'mongoose') result.mongoose = true;
+    // nest-server-starter's PostgreSQL switch and the roles its local envs use (see detectDatabaseSetup)
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      if (node.name.text === 'PROJECT_SQL_ENGINE') result.sqlEngine = textOf(node.initializer) || null;
+      const init = unwrap(node.initializer);
+      if (node.name.text === 'LOCAL_POSTGRES' && ts.isObjectLiteralExpression(init)) {
+        const roles: LocalPostgresRoles = { app: null, host: null, owner: null };
+        for (const prop of init.properties) {
+          if (!ts.isPropertyAssignment(prop)) continue;
+          const key = nameOf(prop.name);
+          if (key === 'app' || key === 'host' || key === 'owner') roles[key] = textOf(prop.initializer);
+        }
+        result.localPostgres = roles;
+      }
+    }
     if (ts.isPropertyAssignment(node)) {
       const name = nameOf(node.name);
       if (name === 'mongoose') result.mongoose = true;
       if (name === 'local') childLocal = true;
+      if (name === 'dbName' && local && result.localDbName === null) result.localDbName = textOf(node.initializer);
+      if (name === 'models' && ts.isObjectLiteralExpression(unwrap(node.initializer))) {
+        const models = unwrap(node.initializer) as import('typescript').ObjectLiteralExpression;
+        if (
+          models.properties.some((prop) => ts.isPropertyAssignment(prop) && textOf(prop.initializer) === 'mongoose')
+        ) {
+          result.modelsToMongoose = true;
+        }
+      }
       if (name === 'database') {
         const init = node.initializer;
         const direct = textOf(init);
@@ -640,4 +735,28 @@ function splitSqlUrl(url: string): null | { authority: string; path: string; que
     query: queryStart === -1 ? '' : tail.slice(queryStart),
     scheme,
   };
+}
+
+/**
+ * The SQL source nest-server-starter's `localDatabase()` builds when its SQL engine is set and the
+ * environment names no URL: `postgres://<LOCAL_POSTGRES.app|owner>@<LOCAL_POSTGRES.host>/<local dbName>`,
+ * exactly as the starter writes it (no encoding: the starter's own template literal adds none).
+ * Without readable roles or `dbName` the stacks cannot be isolated, which is a problem, never MongoDB.
+ */
+function starterSqlSource(config: ConfigDatabase, engine: string): Pick<DatabaseSetup, 'sql' | 'sqlProblem'> {
+  const origin = 'LOCAL_POSTGRES in src/config.env.ts';
+  const switchName = config.sqlEngine ? 'PROJECT_SQL_ENGINE' : 'NSC__DATABASE__SQL_ENGINE';
+  const roles = config.localPostgres;
+  const parts = roles ? [roles.app, roles.host, roles.owner, config.localDbName] : [];
+  if (!roles || parts.some((part) => !part || part.includes(PLACEHOLDER))) {
+    return {
+      sql: null,
+      sqlProblem: `${switchName} (${engine}) puts the API on PostgreSQL, but lt dev cannot read LOCAL_POSTGRES (app, host, owner) and the local dbName from src/config.env.ts as literals — set NSC__DATABASE__URL and NSC__DATABASE__OWNER_URL for the local server in the API's .env`,
+    };
+  }
+  const url = `postgres://${roles.app}@${roles.host}/${config.localDbName}`;
+  const ownerUrl = `postgres://${roles.owner}@${roles.host}/${config.localDbName}`;
+  const problem = derivationProblem(url, origin) ?? derivationProblem(ownerUrl, origin);
+  if (problem) return { sql: null, sqlProblem: problem };
+  return { sql: { driver: 'postgres', origin, ownerUrl, url }, sqlProblem: null };
 }

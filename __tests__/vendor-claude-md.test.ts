@@ -4,7 +4,9 @@ import {
   buildFrontendVendorBlock,
   buildRootVendorBlock,
   FRONTEND_VENDOR_MARKER,
+  hasDisplacedVendorBlock,
   hasVendorBlock,
+  hasVendorRemovalRemnant,
   insertVendorBlockIfMissing,
   removeVendorBlock,
   ROOT_VENDOR_MARKER,
@@ -132,6 +134,99 @@ describe('vendor-claude-md insert / upsert / remove', () => {
 
   it('removeVendorBlock is a no-op when the marker is absent', () => {
     expect(removeVendorBlock(original, BACKEND_VENDOR_MARKER)).toBe(original);
+  });
+
+  // nest-server-starter's CLAUDE.md names the backend marker in prose (since 2026-04), followed by a
+  // section and a Markdown table. Up to 1.60.2 `includes(marker)` read that mention as an existing
+  // block, so the notice was never prepended, and the block regex ended at the first `---` it met:
+  // the table's separator row. Every heal replaced the text in between with the notice.
+  const starterLike = [
+    '# nest-server-starter',
+    '',
+    '- **vendor mode:** after cloning this starter, the lt CLI runs `convertCloneToVendored()`. In',
+    '  vendor mode the CLI also prepends a `<!-- lt-vendor-marker -->`',
+    '  block at the top of this CLAUDE.md at init time.',
+    '',
+    '### Vendor Modification Policy',
+    '',
+    'Only edit `src/core/` when the change is generally useful.',
+    '',
+    '### Framework source files',
+    '',
+    '| File        | Purpose |',
+    '|-------------|---------|',
+    '| `CLAUDE.md` | Rules   |',
+    '',
+  ].join('\n');
+
+  it('a marker mentioned in prose is not a block: upsert prepends and keeps every byte of the file', () => {
+    const block = buildBackendVendorBlock();
+    expect(hasVendorBlock(starterLike, BACKEND_VENDOR_MARKER)).toBe(false);
+    expect(upsertVendorBlock(starterLike, BACKEND_VENDOR_MARKER, block)).toBe(block + starterLike);
+    expect(insertVendorBlockIfMissing(starterLike, BACKEND_VENDOR_MARKER, block)).toBe(block + starterLike);
+    expect(removeVendorBlock(starterLike, BACKEND_VENDOR_MARKER)).toBe(starterLike);
+  });
+
+  it('a prepended block in front of the prose mention is found, healed and removed without touching the rest', () => {
+    const block = buildBackendVendorBlock();
+    const withBlock = block + starterLike;
+    expect(hasVendorBlock(withBlock, BACKEND_VENDOR_MARKER)).toBe(true);
+    expect(upsertVendorBlock(withBlock, BACKEND_VENDOR_MARKER, block)).toBe(withBlock);
+    expect(removeVendorBlock(withBlock, BACKEND_VENDOR_MARKER)).toBe(starterLike);
+    const stale = withBlock.replace('# Vendor-Mode Notice', '# Old notice');
+    expect(upsertVendorBlock(stale, BACKEND_VENDOR_MARKER, block)).toBe(withBlock);
+  });
+
+  it('a marker inside a fenced code block is documentation, not a block', () => {
+    const documented = ['# Docs', '', '```md', BACKEND_VENDOR_MARKER, '', '---', '```', '', 'Rest.', ''].join('\n');
+    const block = buildBackendVendorBlock();
+    expect(hasVendorBlock(documented, BACKEND_VENDOR_MARKER)).toBe(false);
+    expect(upsertVendorBlock(documented, BACKEND_VENDOR_MARKER, block)).toBe(block + documented);
+    expect(removeVendorBlock(documented, BACKEND_VENDOR_MARKER)).toBe(documented);
+  });
+
+  it('a block without its closing rule is left alone instead of being replaced up to some later `---`', () => {
+    const unclosed = `${BACKEND_VENDOR_MARKER}\n\n# Vendor-Mode Notice\n\nhand-edited, rule deleted\n\n| a | b |\n|---|---|\n`;
+    expect(upsertVendorBlock(unclosed, BACKEND_VENDOR_MARKER, buildBackendVendorBlock())).toBe(unclosed);
+    expect(removeVendorBlock(unclosed, BACKEND_VENDOR_MARKER)).toBe(unclosed);
+  });
+
+  it('handles CRLF files', () => {
+    const crlf = `${buildBackendVendorBlock()}# My Project\n`.replace(/\n/g, '\r\n');
+    expect(hasVendorBlock(crlf, BACKEND_VENDOR_MARKER)).toBe(true);
+    expect(removeVendorBlock(crlf, BACKEND_VENDOR_MARKER)).toBe('# My Project\r\n');
+  });
+
+  it('recognises the notice an earlier CLI wrote into the prose mention, and nothing else', () => {
+    // The shape 1.29.0–1.60.2 produced: prose up to the marker, the notice, then the rest of the
+    // table separator row the old regex stopped in.
+    const damaged = starterLike.replace(/<!-- lt-vendor-marker -->[\s\S]*?---/, `${buildBackendVendorBlock()}`);
+    expect(damaged).not.toContain('### Vendor Modification Policy');
+    expect(hasDisplacedVendorBlock(damaged, BACKEND_VENDOR_MARKER)).toBe(true);
+    expect(hasDisplacedVendorBlock(starterLike, BACKEND_VENDOR_MARKER)).toBe(false);
+    expect(hasDisplacedVendorBlock(`${buildBackendVendorBlock()}${starterLike}`, BACKEND_VENDOR_MARKER)).toBe(false);
+    // After the fix a heal prepends the notice; the damaged spot is still reported.
+    const healed = upsertVendorBlock(damaged, BACKEND_VENDOR_MARKER, buildBackendVendorBlock());
+    expect(healed.startsWith(BACKEND_VENDOR_MARKER)).toBe(true);
+    expect(hasDisplacedVendorBlock(healed, BACKEND_VENDOR_MARKER)).toBe(true);
+  });
+
+  it('recognises the text an earlier CLI deleted in npm mode, and nothing else', () => {
+    // The shape 1.29.0–1.60.2 left in npm mode: the old removeVendorBlock deleted from the prose
+    // mention to the first `---` (inside the table separator row) and put nothing there.
+    const damaged = starterLike.replace(/<!-- lt-vendor-marker -->[\s\S]*?---\s*\n?/, '');
+    expect(damaged).not.toContain('### Vendor Modification Policy');
+    expect(damaged).toContain('prepends a `----------|---------|');
+    expect(hasVendorRemovalRemnant(damaged)).toBe(true);
+    expect(hasDisplacedVendorBlock(damaged, BACKEND_VENDOR_MARKER)).toBe(false);
+    expect(hasVendorRemovalRemnant(starterLike)).toBe(false);
+    expect(hasVendorRemovalRemnant(buildBackendVendorBlock() + starterLike)).toBe(false);
+    // A separator row quoted in inline code or in a fence is no remnant.
+    expect(hasVendorRemovalRemnant('A separator row looks like `|---|---|`\n')).toBe(false);
+    expect(hasVendorRemovalRemnant('```\nprepends a `---|---|\n```\n')).toBe(false);
+    // A notice prepended later (conversion to vendor mode) leaves the damage in place: still reported.
+    const converted = upsertVendorBlock(damaged, BACKEND_VENDOR_MARKER, buildBackendVendorBlock());
+    expect(hasVendorRemovalRemnant(converted)).toBe(true);
   });
 
   it('markers for backend / frontend / root are distinct', () => {
