@@ -2241,9 +2241,20 @@ line, and a block without its rule is left alone. A file damaged before is repor
 `hasDisplacedVendorBlock` finds the vendor shape (a line ending in the marker, then the notice),
 `hasVendorRemovalRemnant` the npm shape (an opening backtick running straight into the rest of
 the separator row).
+The same class, one file further: `patchClaudeMdApiMode` (REST and GraphQL projects) cut
+"## API Mode System" up to the next "## Tooling" or "## Framework:", the section that followed
+when the regex was written (1.9.6). nest-server-starter added "## Docker Production Build" in
+between (11.25.0, 2026-04-17) and "## Database: MongoDB or PostgreSQL" (2026-11-27), so up to
+1.61.0 every such project lost them (reported from BNE, DEV-4429). `claude-md-api-mode.ts` now
+ends the section at the next H2 heading outside fenced code (`markdown-lines.ts#proseLines`,
+shared with the vendor notice), and `lt fullstack update` names the lost sections via
+`findApiModeCutSections`: only in a file carrying the CLI's own API mode note, and only a section
+the project shows it should have (a `Dockerfile`, the overview's reference to the database
+section), so a project from before the starter had them is not reported.
 **Rule:** when the CLI finds its own generated region in a file humans and templates also
 write, anchor marker and end to whole lines, and test against the real template text, not
-only against output the CLI wrote itself.
+only against output the CLI wrote itself. A cut that ends at a NAMED next section is wrong the
+day the template inserts another one: end at the next heading of the same level.
 
 ### Running lt CLI Commands (AI Agent Usage)
 When executing `lt` commands, prefer explicit parameters over interactive prompts where possible. The CLI will show a hint in non-interactive mode, but you can avoid it by providing the required flags:

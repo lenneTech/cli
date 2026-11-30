@@ -3,6 +3,7 @@ import { join } from 'path';
 
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
 import { fetchCheckWrapperRelease } from '../../lib/check-wrapper-release';
+import { findApiModeCutSections } from '../../lib/claude-md-api-mode';
 import { addToGitignore } from '../../lib/dev-patches';
 import { failRun } from '../../lib/fail-run';
 import { detectFrameworkMode, isVendoredProject } from '../../lib/framework-detection';
@@ -257,6 +258,25 @@ const NewCommand: GluegunCommand = {
       if (displacedNotices.length > 0) {
         info('  Delete the misplaced notice as well: the correct notice is at the top of the file.');
       }
+    }
+    // Up to 1.61.0 a project created in REST or GraphQL mode lost the starter's sections between
+    // "## API Mode System" and "## Tooling" ("Docker Production Build" since nest-server-starter
+    // 11.25.0, "Database: MongoDB or PostgreSQL" since 2026-11-27). Reported, not repaired.
+    const apiClaudeMd = join(apiDir, 'CLAUDE.md');
+    const cutSections = findApiModeCutSections(
+      filesystem.read(apiClaudeMd) || '',
+      filesystem.exists(join(apiDir, 'Dockerfile')) === 'file',
+    );
+    if (cutSections.length > 0) {
+      info('');
+      warning(`  Sections lost to an earlier lt CLI (up to 1.61.0) in ${apiClaudeMd}:`);
+      for (const heading of cutSections) {
+        warning(`    ## ${heading}`);
+      }
+      info('  Creating the project in REST or GraphQL mode cut them together with "## API Mode System".');
+      info(
+        "  Copy them from the starter's CLAUDE.md (https://github.com/lenneTech/nest-server-starter/blob/main/CLAUDE.md).",
+      );
     }
 
     // ── Self-heal: install/refresh the report-driven `check` wrapper ──────

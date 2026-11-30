@@ -12,6 +12,7 @@ import { adoptUpstreamBuildAllowlist } from '../lib/adopt-upstream-build-allowli
 import { adoptUpstreamPeerRules } from '../lib/adopt-upstream-peer-rules';
 import { alignFrameworkPins, withExplicitStrictForTs6 } from '../lib/align-framework-pins';
 import { hookCheckFreshness, unhookCheckFreshness } from '../lib/check-freshness-hooks';
+import { patchApiModeClaudeMd } from '../lib/claude-md-api-mode';
 import { ensureCrossEnvDependency } from '../lib/cross-env';
 import { toCoreLoaderCommand, VENDOR_CORE_LOADER } from '../lib/dev-start-loader';
 import { convertProjectToEsm } from '../lib/esm-convert';
@@ -2593,8 +2594,9 @@ export class Server {
 
   /**
    * Patch CLAUDE.md with API mode information
-   * Replaces the generic "API Mode" line with the selected mode and removes the
-   * API Mode System section when not in "Both" mode (markers already stripped).
+   * Replaces the generic "API Mode" line with the selected mode and, when not in "Both" mode
+   * (markers already stripped), the "## API Mode System" section up to the next H2 heading with a
+   * short note (see `claude-md-api-mode.ts`).
    * @param dest - Target directory containing the CLAUDE.md file
    * @param apiMode - Selected API mode (Rest, GraphQL, or Both)
    */
@@ -2604,27 +2606,12 @@ export class Server {
       return;
     }
 
-    let content = this.filesystem.read(claudeMdPath);
+    const content = this.filesystem.read(claudeMdPath);
     if (!content) {
       return;
     }
 
-    // Replace generic API mode placeholder or description
-    content = content.replace(/- \*\*API Mode:\*\* REST \(default\) or GraphQL or Both/, `- **API Mode:** ${apiMode}`);
-
-    // When not in "Both" mode, the region markers have been stripped by processApiMode.
-    // Replace the API Mode System section with a short note.
-    // Lookahead anchors (## Tooling, ## Framework:) match the known next-section headers in the
-    // nest-server-starter CLAUDE.md template. The $ fallback ensures the regex terminates even if
-    // neither header exists (e.g., template was customized).
-    if (apiMode !== 'Both') {
-      content = content.replace(
-        /## API Mode System[\s\S]*?(?=## Tooling|## Framework:|$)/,
-        `## API Mode\n\nThis project uses **${apiMode}** mode (configured during \`lt fullstack init\` / \`lt server create\`).\n\n`,
-      );
-    }
-
-    this.filesystem.write(claudeMdPath, content);
+    this.filesystem.write(claudeMdPath, patchApiModeClaudeMd(content, apiMode));
   }
 
   /**

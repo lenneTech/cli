@@ -34,6 +34,7 @@
 
 import { agentDocFiles } from './dev-patches';
 import { FrontendKind } from './frontend-kind';
+import { proseLines } from './markdown-lines';
 
 export const BACKEND_VENDOR_MARKER = '<!-- lt-vendor-marker -->';
 export const FRONTEND_VENDOR_MARKER = '<!-- lt-vendor-marker-frontend -->';
@@ -71,13 +72,6 @@ interface BlockSpan {
   end: null | number;
   /** Start of the marker line. */
   start: number;
-}
-
-/** One line of a file: `text` without its line ending, `end` past it. */
-interface Line {
-  end: number;
-  start: number;
-  text: string;
 }
 
 /** A notice file of the workspace with the block it should carry (`null`: none). */
@@ -430,20 +424,6 @@ function findBlock(content: string, marker: string): BlockSpan | null {
   return { end, start: lines[at].start };
 }
 
-/** Split `content` into lines with their offsets; a `\r` before the `\n` is not part of `text`. */
-function linesOf(content: string): Line[] {
-  const lines: Line[] = [];
-  let start = 0;
-  while (start < content.length) {
-    const newline = content.indexOf('\n', start);
-    const textEnd = newline === -1 ? content.length : newline;
-    const end = newline === -1 ? content.length : newline + 1;
-    lines.push({ end, start, text: content.slice(start, textEnd).replace(/\r$/, '') });
-    start = end;
-  }
-  return lines;
-}
-
 /**
  * Notice files of the workspace with the block each should carry.
  *
@@ -484,28 +464,4 @@ function noticeTargets(state: VendorClaudeMdState): NoticeTarget[] {
     }
   }
   return targets;
-}
-
-/**
- * The lines of `content` outside fenced code blocks (``` or ~~~), where a marker or a `---` is
- * Markdown and not part of an example.
- */
-function proseLines(content: string): Line[] {
-  const result: Line[] = [];
-  let fence: null | string = null;
-  for (const line of linesOf(content)) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.text);
-    if (fence !== null) {
-      if (match && match[1][0] === fence[0] && match[1].length >= fence.length && match[2].trim() === '') {
-        fence = null;
-      }
-      continue;
-    }
-    if (match) {
-      fence = match[1];
-      continue;
-    }
-    result.push(line);
-  }
-  return result;
 }
