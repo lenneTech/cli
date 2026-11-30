@@ -24,6 +24,7 @@ import { toNpmLoaderPath, toVendorLoaderPath } from '../lib/framework-loader-pat
 import { formatMarkdownTable } from '../lib/markdown-table';
 import { deployedMigrateScripts, missingBuildGuardWarning } from '../lib/migrate-scripts';
 import { fileImportedSpecifiers, isPackageImport, isRelativeCoreImport } from '../lib/module-specifiers';
+import { renameComposeAppDatabases, renameStarterDbName } from '../lib/starter-db-names';
 import {
   UNIFIED_FIELD_TYPES_BIN,
   unifiedFieldTypesScriptsForNpm,
@@ -837,6 +838,7 @@ export class Server {
 
           // Replace secret or private keys and update database names via AST
           this.patchConfigEnvTs(`${dest}/src/config.env.ts`, projectDir);
+          this.patchDockerComposeDbNames(`${dest}/docker-compose.yml`, projectDir);
 
           // Update Swagger configuration in main.ts
           await patching.update(`${dest}/src/main.ts`, (content: string) =>
@@ -1043,6 +1045,7 @@ export class Server {
 
         // Replace secret or private keys and update database names via AST
         this.patchConfigEnvTs(`${dest}/src/config.env.ts`, projectDir);
+        this.patchDockerComposeDbNames(`${dest}/docker-compose.yml`, projectDir);
       } catch (err) {
         return { method: result.method, path: dest, success: false };
       }
@@ -2574,7 +2577,7 @@ export class Server {
         // the previously-broken case where dbName: 'nest-server-starter-local'
         // turned into 'svl-sports-system-starter-local' (-starter- stayed).
         if (text.includes('nest-server-')) {
-          literal.setLiteralValue(text.replace(/nest-server-(?:starter-)?/g, `${projectDir}-`));
+          literal.setLiteralValue(renameStarterDbName(text, projectDir));
         }
       }
 
@@ -2589,6 +2592,23 @@ export class Server {
       content = this.replaceSecretOrPrivateKeys(content);
       content = content.replace(/nest-server-(?:starter-)?(\w+)/g, `${projectDir}-$1`);
       this.filesystem.write(configPath, content);
+    }
+  }
+
+  /**
+   * Give the local PostgreSQL service of the starter's docker-compose.yml the database names
+   * patchConfigEnvTs writes into config.env.ts: its init script creates exactly the databases in
+   * `POSTGRES_APP_DATABASES`, which has to include the `local` env's `dbName`. Text edit, so the
+   * file's comments stay.
+   */
+  patchDockerComposeDbNames(composePath: string, projectDir: string): void {
+    const content = this.filesystem.exists(composePath) === 'file' ? this.filesystem.read(composePath) : undefined;
+    if (!content) {
+      return;
+    }
+    const patched = renameComposeAppDatabases(content, projectDir);
+    if (patched !== content) {
+      this.filesystem.write(composePath, patched);
     }
   }
 

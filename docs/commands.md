@@ -542,6 +542,13 @@ options, only the database name changes.
 
 - The base dev stack keeps the database its configuration names, so your data stays where it is.
   Ticket stacks get `<base>-<id>`, `lt dev test` gets `<base>-test` (`-test-<n>` per shard).
+- One local PostgreSQL server serves every project on the machine, like the local MongoDB: the
+  `postgres` service of nest-server-starter's `docker-compose.yml` (Compose project `lt-postgres`,
+  127.0.0.1:5433). `lt dev` never starts it. From a second project, start it with
+  `docker compose --profile postgres up -d --no-recreate`: a plain `up` recreates the container and
+  restarts the server under every running stack. Its first start creates the databases in
+  `POSTGRES_APP_DATABASES`, which `lt fullstack init` and `lt server create` name after the project
+  together with `dbName`; `lt dev up` creates every other one.
 - A ticket worktree has no `.env` of its own (git does not check out ignored files). Without one,
   `lt dev` reads the URL from the main checkout's API `.env`; a `.env` in the worktree wins.
 - A missing database is created before the API starts, as the owner role (so it owns it), and the
@@ -795,7 +802,7 @@ lt dev test -- --ui spec.ts      # everything after `--` is forwarded to playwri
 
 **Behaviour (App mode):**
 1. Pre-flight: Caddy installed + daemon running, and `playwright.config.ts` env-aware (otherwise abort; `--force` overrides).
-2. Builds the API and applies pending migrations to the test DB (`migrate:up`, with the API's own env, so it hits the same DB). A failed migration aborts the run; a project without a `migrate:up` script starts unmigrated. Then starts the compiled API. Without a build output it falls back to the project's `start` script, which migrates by itself.
+2. Builds the API and applies pending migrations to the test DB (`migrate:up`, with the API's own env, so it hits the same DB). A failed migration aborts the run; a project without a `migrate:up` script starts unmigrated. When the API has a `seed:test` script, it runs next, with the same env (a plain `seed` script never runs: those follow no common contract, one goes through the REST API, which is not up yet). It has to be repeatable, since the test DB outlives every run, and a failed seed aborts the run too. Then starts the compiled API. Without a build output it falls back to the project's `start` script, which migrates by itself; with a `seed:test` script the CLI migrates and seeds first.
 3. Builds the App (`nuxt build`) and serves the Nitro output. With `--shard`, shard 1 builds and the other shards serve the same build. A shard that finds no built entry aborts instead of starting `nuxt dev`, which would rewrite the build directory shard 1 serves from.
 4. Waits for both to answer and aborts if either never does, so the suite never runs against a dead stack.
 5. Runs `test:e2e [forwarded args]` in the App with the `.lt-dev/.env.test` bridge loaded and the test build dirs set (`NG_OUTPUT_DIR` / `NITRO_OUTPUT_DIR` = `.output-test`, `NUXT_BUILD_DIR` = `.nuxt-test`), so a spec that starts the built server itself finds this run's build. Before that it installs the Chromium build the App's Playwright needs (`playwright install chromium`). On Linux the browser also needs system libraries no download brings (Ubuntu Server, WSL). `lt dev test` runs `ldd` on the installed Chromium binaries, because Playwright's own check misses the Chrome for Testing folders, and when a library is missing it says which and names the one command that installs them: `sudo env "PATH=$PATH" pnpm exec playwright install-deps chromium`.
@@ -1520,6 +1527,14 @@ so an empty database gets its first admin only from these, created on the next A
 
 Earlier CLI versions rewrote an Angular app's `environment.{prod,develop,test}.ts`
 instead; the current ng-base-starter has no such files.
+
+**MongoDB only.** The TurboOps deployment runs the API on MongoDB: the template's
+`docker-compose.yml` has no SQL database service, and it cannot create the owner and
+application roles an API on PostgreSQL needs. For an API on SQL (nest-server-starter's
+`PROJECT_SQL_ENGINE`, or a SQL URL outside the `local` block of `src/config.env.ts`) the command
+exits 1 before writing anything. Such a project needs a platform that provides both roles
+(`NSC__DATABASE__OWNER_URL`, `NSC__DATABASE__URL`) and a file store (`NSC__FILE__STORAGE` or
+`NSC__S3__BUCKET`).
 
 #### Database host: always stack-prefixed, never bare `mongo`
 

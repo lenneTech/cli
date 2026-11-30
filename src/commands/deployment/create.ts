@@ -4,6 +4,7 @@ import { join } from 'path';
 
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
 import { apiConfiguresAi } from '../../lib/api-ai-config';
+import { deployedSqlReason } from '../../lib/dev-sql';
 import { detectFrontendKind } from '../../lib/frontend-kind';
 import { nuxtAppHidesNonProductionStages } from '../../lib/nuxt-site-indexing';
 import {
@@ -129,6 +130,26 @@ const NewCommand: GluegunCommand = {
     const projectRoot = subProject?.workspaceRoot ?? findWorkspaceRoot(cwd, filesystem) ?? cwd;
     if (projectRoot !== cwd) {
       info(`Using workspace root: ${projectRoot}`);
+    }
+    const apiDir = existsSync(join(projectRoot, 'projects', 'api'))
+      ? join(projectRoot, 'projects', 'api')
+      : projectRoot;
+
+    // The TurboOps deployment this command sets up runs MongoDB only: lt-monorepo's deployment
+    // compose has no SQL service, `docker stack` rejects Compose profiles, and nest-server-starter's
+    // roles script cannot be mounted there. For an API on SQL the MongoDB checklist below would be
+    // wrong (NSC__MONGOOSE__URI connects a MongoDB it does not use) and the API would refuse to start
+    // without NSC__DATABASE__URL / __OWNER_URL and a file store. So refuse before writing anything.
+    const sqlReason = deployedSqlReason(apiDir);
+    if (sqlReason) {
+      return fail(
+        `This API runs on SQL: ${sqlReason}. The TurboOps deployment this command sets up runs MongoDB only; ` +
+          'its docker-compose.yml has no SQL database service and cannot create the two roles the API needs. ' +
+          'Deploy the project on a platform that provides an owner and an application role ' +
+          '(NSC__DATABASE__OWNER_URL, NSC__DATABASE__URL) and a file store (NSC__FILE__STORAGE or NSC__S3__BUCKET). ' +
+          'Nothing was written.',
+        'deployment create: api on sql',
+      );
     }
 
     // Default project name from lt.json / package.json. Read-only: `patching.update`
@@ -268,9 +289,6 @@ const NewCommand: GluegunCommand = {
       ? join(projectRoot, 'projects', 'app')
       : projectRoot;
     const isAngular = detectFrontendKind(appDir) === 'angular';
-    const apiDir = existsSync(join(projectRoot, 'projects', 'api'))
-      ? join(projectRoot, 'projects', 'api')
-      : projectRoot;
 
     // One-time setup checklist
     info('');

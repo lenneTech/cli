@@ -37,6 +37,9 @@ export interface StartCompiledApiOptions {
 /** Candidate compiled entry points, in preference order. Single-sourced so `lt dev test` agrees. */
 const COMPILED_ENTRIES = ['dist/src/main.js', 'dist/main.js'] as const;
 
+/** The API script `lt dev test` runs to seed its database ({@link applyTestSeed}). */
+export const TEST_SEED_SCRIPT = 'seed:test';
+
 /** Runtime that can execute an API's compiled bundle. */
 export type ApiRuntime = 'bun' | 'node';
 
@@ -73,9 +76,35 @@ export async function applyPendingMigrations(options: {
   return exitCode === 0 ? { status: 'applied' } : { exitCode, status: 'failed' };
 }
 
+/**
+ * Seed the `lt dev test` database with the API's own `seed:test` script, after its migrations and
+ * before the test API starts, as a project's CI does with `migrate:up` and its seed. Opt-in by
+ * name: `seed` scripts follow no common contract (one writes straight into the database, another
+ * goes through the REST API, which is not running at this point), so only a script the project
+ * named for this runs. `env` is the API's env, i.e. the test database, and the script has to be
+ * repeatable: the test database outlives every run.
+ *
+ * No `seed:test` script → `skipped`. A seed killed by a signal (`null`) is `failed`.
+ */
+export async function applyTestSeed(options: {
+  apiDir: string;
+  env: NodeJS.ProcessEnv;
+  pm: PackageManagerCommand;
+}): Promise<MigrationOutcome> {
+  const { apiDir, env, pm } = options;
+  if (!hasTestSeedScript(apiDir)) return { status: 'skipped' };
+  const exitCode = await runChildInherit(pm.bin, pm.runScript(TEST_SEED_SCRIPT), { cwd: apiDir, env });
+  return exitCode === 0 ? { status: 'applied' } : { exitCode, status: 'failed' };
+}
+
 /** Resolve the compiled API entry point in `apiDir`, or `undefined` if none was built. */
 export function findCompiledEntry(apiDir: string): string | undefined {
   return COMPILED_ENTRIES.map((rel) => join(apiDir, rel)).find((candidate) => existsSync(candidate));
+}
+
+/** True when the API in `apiDir` defines the `seed:test` script ({@link applyTestSeed}). */
+export function hasTestSeedScript(apiDir: string): boolean {
+  return hasScript(apiDir, TEST_SEED_SCRIPT);
 }
 
 /**

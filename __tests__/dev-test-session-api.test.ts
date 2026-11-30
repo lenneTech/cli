@@ -18,7 +18,7 @@ import { join } from 'path';
 
 import { pickPackageManager } from '../src/lib/dev-package-manager';
 import { runChildInherit, spawnDetached } from '../src/lib/dev-process';
-import { migrationFailedError, startTestApi, TestSessionLogger } from '../src/lib/dev-test-session';
+import { migrationFailedError, seedFailedError, startTestApi, TestSessionLogger } from '../src/lib/dev-test-session';
 
 vi.mock('../src/lib/dev-process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/lib/dev-process')>()),
@@ -149,6 +149,74 @@ describe('startTestApi', () => {
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('falling back'));
   });
 
+  it('runs seed:test after the migration with the API env, before the server (DEV-4429)', async () => {
+    writePkg({ scripts: { build: 'tsc', 'migrate:up': 'node migrate up', seed: 'other', 'seed:test': 'node seed' } });
+    writeDistEntry();
+    runChildInheritMock.mockResolvedValue(0);
+
+    await call();
+
+    const [bin, migrateArgs] = script('migrate:up');
+    const [, seedArgs] = script('seed:test');
+    expect(runChildInheritMock).toHaveBeenCalledTimes(3);
+    expect(runChildInheritMock).toHaveBeenNthCalledWith(2, bin, migrateArgs, { cwd: apiDir, env: apiEnv });
+    expect(runChildInheritMock).toHaveBeenNthCalledWith(3, bin, seedArgs, { cwd: apiDir, env: apiEnv });
+    expect(runChildInheritMock.mock.invocationCallOrder[2]).toBeLessThan(spawnDetachedMock.mock.invocationCallOrder[0]);
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining('seeded svl-test (seed:test)'));
+  });
+
+  it('never runs a plain seed script: only seed:test is a contract for the test DB', async () => {
+    writePkg({ scripts: { build: 'tsc', 'migrate:up': 'node migrate up', seed: 'node seed' } });
+    writeDistEntry();
+    runChildInheritMock.mockResolvedValue(0);
+
+    await call();
+
+    expect(runChildInheritMock).toHaveBeenCalledTimes(2); // build, migrate:up
+    expect(spawnDetachedMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws and starts nothing when seed:test fails', async () => {
+    writePkg({ scripts: { build: 'tsc', 'migrate:up': 'node migrate up', 'seed:test': 'node seed' } });
+    writeDistEntry();
+    runChildInheritMock.mockResolvedValueOnce(0); // build
+    runChildInheritMock.mockResolvedValueOnce(0); // migrate:up
+    runChildInheritMock.mockResolvedValueOnce(2); // seed:test
+
+    await expect(call()).rejects.toThrow(seedFailedError('svl-test', 2).message);
+    expect(spawnDetachedMock).not.toHaveBeenCalled();
+  });
+
+  it('seeds a sibling shard too — each shard has its own DB', async () => {
+    writePkg({ scripts: { build: 'tsc', 'migrate:up': 'node migrate up', 'seed:test': 'node seed' } });
+    writeDistEntry();
+    runChildInheritMock.mockResolvedValue(0);
+
+    await call(true);
+
+    const [bin, seedArgs] = script('seed:test');
+    expect(runChildInheritMock).toHaveBeenCalledTimes(2); // migrate:up, seed:test
+    expect(runChildInheritMock).toHaveBeenLastCalledWith(bin, seedArgs, { cwd: apiDir, env: apiEnv });
+  });
+
+  it('on the fallback path migrates first when it has to seed, then starts the start script', async () => {
+    writePkg({
+      scripts: { build: 'tsc', 'migrate:up': 'node migrate up', 'seed:test': 'node seed', start: 'nodemon' },
+    });
+    // no dist entry → fallback
+    runChildInheritMock.mockResolvedValue(0);
+
+    await call();
+
+    const [bin, migrateArgs] = script('migrate:up');
+    const [, seedArgs] = script('seed:test');
+    const [, startArgs] = script('start');
+    expect(runChildInheritMock).toHaveBeenNthCalledWith(2, bin, migrateArgs, { cwd: apiDir, env: apiEnv });
+    expect(runChildInheritMock).toHaveBeenNthCalledWith(3, bin, seedArgs, { cwd: apiDir, env: apiEnv });
+    expect(spawnDetachedMock).toHaveBeenCalledWith(bin, startArgs, expect.anything());
+    expect(runChildInheritMock.mock.invocationCallOrder[2]).toBeLessThan(spawnDetachedMock.mock.invocationCallOrder[0]);
+  });
+
   it('starts a Bun-built bundle with bun (DEV-3208)', async () => {
     // nest-base bundles with `Bun.build({ target: 'bun' })`; under node it dies with
     // "__require is not a function". It has no migrate:up script either.
@@ -171,5 +239,14 @@ describe('migrationFailedError', () => {
 
   it('says the API was not started, so nobody goes looking for a crash', () => {
     expect(migrationFailedError('svl-test', null).message).toMatch(/not started/);
+  });
+});
+
+describe('seedFailedError', () => {
+  it('names the script, the test database and the exit code, and that the API was not started', () => {
+    const { message } = seedFailedError('svl-test', 2);
+    expect(message).toContain('seed:test failed (exit 2)');
+    expect(message).toContain('"svl-test"');
+    expect(message).toMatch(/not started/);
   });
 });

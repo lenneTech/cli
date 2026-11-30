@@ -34,7 +34,14 @@ import { cpus, totalmem } from 'os';
 import { join } from 'path';
 
 import { reloadCaddy, removeProjectBlock, upsertProjectBlock } from './caddy';
-import { applyPendingMigrations, findCompiledEntry, resolveApiRuntime } from './dev-api-launch';
+import {
+  applyPendingMigrations,
+  applyTestSeed,
+  findCompiledEntry,
+  hasTestSeedScript,
+  resolveApiRuntime,
+  TEST_SEED_SCRIPT,
+} from './dev-api-launch';
 import { buildDevEnv, internalUrl } from './dev-env';
 import { clearEnvBridge, writeEnvBridge } from './dev-env-bridge';
 import { buildTestIdentity, DevIdentity } from './dev-identity';
@@ -945,6 +952,18 @@ export async function runShardedTestSession(
 }
 
 /**
+ * The abort thrown when the API's `seed:test` script fails against the test DB. An abort for the
+ * same reason as {@link migrationFailedError}: the suite would log in with accounts that do not
+ * exist and report that as failing specs. The seed runs in the foreground, so its output is above.
+ */
+export function seedFailedError(dbName: string, exitCode: null | number): Error {
+  return new Error(
+    `${TEST_SEED_SCRIPT} failed (exit ${String(exitCode)}) against the test DB "${dbName}" — test API not started, ` +
+      'because a suite on an unseeded DB fails on missing data, not on the feature. The seed output is above.',
+  );
+}
+
+/**
  * The per-shard HTML report directory. Distinct per shard (the `<index>` in the
  * path) so N shards never race on a shared `playwright-report/` — this is the
  * actual isolation `buildShardPlaywrightInvocation`'s `PLAYWRIGHT_HTML_OUTPUT_DIR`
@@ -968,10 +987,17 @@ export function shardReportDir(root: string, shardIndex: number): string {
  * before the spawn, because the API syncs its indexes against whatever it finds
  * on boot. A failed migration throws `migrationFailedError`.
  *
+ * After the migration the API's own `seed:test` script runs, when it has one
+ * (`applyTestSeed`), with the same env: specs that log in with the project's
+ * seeded accounts otherwise fail on a missing user (BNE, DEV-4429). The fallback
+ * path migrates first in that case, because the seed needs a migrated database
+ * before the `start` script gets to its own migration. A failed seed throws
+ * `seedFailedError`.
+ *
  * `skipBuild` (sibling shards) reuses the dist the first shard produced but
- * still migrates: every shard has a database of its own. The fallback does not
- * migrate itself — the `start` script it runs owns that, exactly as under
- * `lt dev up`. Per-directory package manager, like `lt dev up`: a monorepo with
+ * still migrates: every shard has a database of its own. Without `seed:test` the
+ * fallback does not migrate itself — the `start` script it runs owns that, exactly
+ * as under `lt dev up`. Per-directory package manager, like `lt dev up`: a monorepo with
  * an npm API and a pnpm App must drive each with its own.
  */
 export async function startTestApi(opts: StartTestApiOptions): Promise<ReturnType<typeof spawnDetached>> {
@@ -988,6 +1014,7 @@ export async function startTestApi(opts: StartTestApiOptions): Promise<ReturnTyp
     const migration = await applyPendingMigrations({ apiDir, env: apiEnv, pm: apiPm });
     if (migration.status === 'failed') throw migrationFailedError(dbName, migration.exitCode);
     if (migration.status === 'skipped') log.info(log.dim(`no migrate:up script — ${dbName} is not migrated`));
+    await seedTestDb(apiDir, apiEnv, apiPm, dbName, log);
     // Runtime follows the PROJECT, never a hardcoded default: a `nest-base` API
     // bundles with `Bun.build({ target: 'bun' })` and dies under node with
     // "__require is not a function" (DEV-3208).
@@ -995,6 +1022,14 @@ export async function startTestApi(opts: StartTestApiOptions): Promise<ReturnTyp
   }
 
   log.warn(`compiled API not available — falling back to \`${apiPm.bin} start\` (TypeScript sources).`);
+  // The `start` script migrates only on its way to the server, but `seed:test` has to run before
+  // the server, on a migrated database: migrate here first, and the script's own run finds
+  // nothing left to do.
+  if (hasTestSeedScript(apiDir)) {
+    const migration = await applyPendingMigrations({ apiDir, env: apiEnv, pm: apiPm });
+    if (migration.status === 'failed') throw migrationFailedError(dbName, migration.exitCode);
+    await seedTestDb(apiDir, apiEnv, apiPm, dbName, log);
+  }
   return spawnDetached(apiPm.bin, apiPm.runScript('start'), { cwd: apiDir, env: apiEnv, logFile });
 }
 
@@ -1179,6 +1214,19 @@ function findTestAppEntry(appDir: string): string | undefined {
   return testAppEntryCandidates()
     .map((rel) => join(appDir, rel))
     .find((p) => existsSync(p));
+}
+
+/** Run the API's `seed:test` against the test DB (see `applyTestSeed`); throws when it fails. */
+async function seedTestDb(
+  apiDir: string,
+  apiEnv: NodeJS.ProcessEnv,
+  apiPm: PackageManagerCommand,
+  dbName: string,
+  log: TestSessionLogger,
+): Promise<void> {
+  const seed = await applyTestSeed({ apiDir, env: apiEnv, pm: apiPm });
+  if (seed.status === 'failed') throw seedFailedError(dbName, seed.exitCode);
+  if (seed.status === 'applied') log.info(log.dim(`seeded ${dbName} (${TEST_SEED_SCRIPT})`));
 }
 
 /** Why a sibling shard does not start: it serves shard 1's build, and there is none. */

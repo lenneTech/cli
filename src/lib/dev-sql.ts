@@ -145,6 +145,20 @@ interface LocalPostgresRoles {
   owner: null | string;
 }
 
+/**
+ * Why the DEPLOYED API runs on SQL, from src/config.env.ts alone, or null for MongoDB:
+ * nest-server-starter's `PROJECT_SQL_ENGINE` switches every environment, and a SQL URL literal
+ * outside the `local` block names the database of another environment. The shell and the API's
+ * `.env` change only local runs, so they do not count here (`lt deployment create`).
+ */
+export function deployedSqlReason(apiDir: null | string): null | string {
+  if (!apiDir) return null;
+  const config = readConfigDatabase(join(apiDir, 'src', 'config.env.ts'));
+  if (config.sqlEngine) return `PROJECT_SQL_ENGINE is '${config.sqlEngine}' in src/config.env.ts`;
+  const url = [...config.urls, ...config.ownerUrls].find((entry) => !entry.local && sqlDriverOf(entry.text));
+  return url ? `src/config.env.ts names a ${sqlDriverLabel(sqlDriverOf(url.text) as SqlDriver)} database` : null;
+}
+
 /** One sentence that says what failed and what to do about it. */
 export function describeSqlFailure(
   failure: SqlFailure,
