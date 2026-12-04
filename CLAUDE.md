@@ -205,9 +205,16 @@ Angular is a first-class alternative to Nuxt (plan settled 2026-11-05/06 with th
 ng-base, ng-base-starter and lt-monorepo sessions). The starter is FLAT (repo root
 = app). ng-base vendors into `projects/app/src/core/` and is reached through
 tsconfig `paths`, so **no import is rewritten** in either direction. The mapping is
-DERIVED from every `ng-package.json` in the vendored tree (root → `@lenne.tech/ng-base`,
-`<entry>/` → `@lenne.tech/ng-base/<entry>`, each onto its `lib.entryFile`, default
-`src/public-api.ts`; the `ng g library` layout), never assumed. ng-base tags
+DERIVED from the library's own declaration of its entry points, never assumed. From
+ng-base 22.2.0 (`@angular/build:library`, agreed with the ng-base session 2026-12-02) that is
+`projects/ng-base/package.json#exports`, which the conversion writes verbatim into
+`src/core/ng-base.exports.json` (`NG_BASE_EXPORTS_FILE`, a contract with lt-dev's
+`ng-base-paths.mjs` and the core agents; no `package.json` in `src/core/`, which Renovate,
+audits and Node's self-reference resolution would read as a package). Up to 22.1.x it is
+every `ng-package.json` (root → `@lenne.tech/ng-base`, `<entry>/` →
+`@lenne.tech/ng-base/<entry>`, each onto its `lib.entryFile`). The exports win when both are
+there (a sync that stopped halfway). `--frontend-framework-copy` in npm mode finds the build
+at the library's `outputPath` in `angular.json`, else the ng-packagr `dest`. ng-base tags
 carry a `v` (`v22.0.0`), nuxt-extensions tags do not. lt-dev commands (W5):
 `/lt-dev:frontend:update-ng-base-core` and `/lt-dev:frontend:contribute-ng-base-core`
 (agents `ng-base-core-updater` / `-contributor`), which the vendor notices name.
@@ -722,7 +729,7 @@ consumer and no global key (`package.json#overrides`, reasons in `//overrides`).
   and the result then looks consistent while the override never applied (the first scoped variant
   still had `minimatch` 10.2.6 in five places).
 - A ranged key for a package that is also a direct dependency fails with `EOVERRIDE` when the range
-  covers the direct version (`rimraf@>=4`); `glob@<8` next to the direct `glob` 14 is fine.
+  covers the direct version (`rimraf@>=4`); `glob@<8` next to the direct `glob` 15 is fine.
 - `rimraf` is gone as a dependency: it only served `clean-build` and `reinit`, which now call
   `node scripts/rm.mjs` (`fs.rmSync`). `fs-jetpack`'s own `rimraf` 2 stays; it calls `glob` 7
   with `disableGlob: true`, and `glob` 7 is outside the advisory range.

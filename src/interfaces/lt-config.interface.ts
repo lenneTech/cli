@@ -359,7 +359,8 @@ export interface LtConfig {
        * Local @lenne.tech/ng-base checkout, for testing unreleased library work
        * (Angular only; Nuxt ignores it). Vendor mode copies its WORKING TREE; npm
        * mode makes the dependency an injected `file:` dependency on its build (the
-       * `dest` of its ng-package.json). Accepts the repository root or its
+       * library's `outputPath` in angular.json, or the `dest` of its ng-package.json
+       * up to 22.1.x). Accepts the repository root or its
        * `projects/ng-base/` directory.
        * @example "/path/to/local/ng-base"
        */

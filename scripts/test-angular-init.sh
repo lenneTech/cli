@@ -16,7 +16,8 @@
 #     starter repo files, root CLAUDE.md and README.md without frontend markers or Nuxt blocks,
 #     a clean working tree after init, AGENTS.md = CLAUDE.md in projects/app, site.ts named
 #     after the project without the starter's repository link (starter 22.0.1+)
-#   - vendor: src/core/VENDOR.md + ng-package.json, tsconfig paths per entry point, no @lenne.tech/ng-base dependency
+#   - vendor: src/core/VENDOR.md + the entry point declaration (ng-base.exports.json from ng-base 22.2.0,
+#     ng-package.json before), tsconfig paths per entry point, no @lenne.tech/ng-base dependency
 #   - `pnpm run build` in projects/app produces the .output/server/index.mjs shim
 #   - `pnpm run typecheck` when the app has the script
 #   - `pnpm run check` at the workspace root (skip with LT_IT_SKIP_CHECK=1); it runs the API's
@@ -30,7 +31,8 @@
 #                                               or its build injected (init-npm)
 #
 # With LT_IT_NG_BASE, npm mode uses its build as injected file: dependency (build the
-# library first, it must exist at the dest of its ng-package.json); without it, npm mode
+# library first, it must exist at its outputPath in angular.json, or up to 22.1.x the dest of
+# its ng-package.json); without it, npm mode
 # installs @lenne.tech/ng-base from the registry and init-npm can only pass once the
 # version the starter pins is published.
 #
@@ -161,7 +163,16 @@ check_build() {
 check_vendored() {
   local app="$1"
   assert_exists "${app}/src/core/VENDOR.md" "src/core/VENDOR.md"
-  assert_exists "${app}/src/core/ng-package.json" "src/core/ng-package.json (kept, the mapping is derived from it)"
+  # The mapping is derived from the library's own declaration of its entry points: from ng-base
+  # 22.2.0 the conversion writes package.json#exports into ng-base.exports.json, before it keeps
+  # the ng-package.json files. Exactly one of the two layouts, never a package.json in src/core/.
+  if [ -f "${app}/src/core/ng-base.exports.json" ]; then
+    pass "src/core/ng-base.exports.json (the mapping is derived from it)"
+    assert_absent "${app}/src/core/ng-package.json" "no ng-package.json next to ng-base.exports.json"
+  else
+    assert_exists "${app}/src/core/ng-package.json" "src/core/ng-package.json (kept, the mapping is derived from it)"
+  fi
+  assert_absent "${app}/src/core/package.json" "no package.json in src/core/ (it would be a package boundary)"
   assert_contains "${app}/src/core/VENDOR.md" "@lenne.tech/ng-base" "VENDOR.md names @lenne.tech/ng-base"
   assert_contains "${app}/tsconfig.json" '"@lenne.tech/ng-base"' "tsconfig paths map the primary entry point"
   assert_contains "${app}/tsconfig.json" '"@lenne.tech/ng-base/auth"' "tsconfig paths map the secondary entry points"

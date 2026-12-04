@@ -144,7 +144,7 @@ const ConvertModeCommand: GluegunCommand = {
         );
         info('  2. Copy projects/ng-base/ → src/core/ (without build and test files)');
         info(
-          '  3. Map @lenne.tech/ng-base and each @lenne.tech/ng-base/<entry> to its ng-package.json entry file in tsconfig.json (no import rewrite)',
+          '  3. Map @lenne.tech/ng-base and each @lenne.tech/ng-base/<entry> to its source in tsconfig.json (from package.json#exports or ng-package.json; no import rewrite)',
         );
         info("  4. Replace the @lenne.tech/ng-base dependency with the library's own peers");
         info('  5. Add check:vendor-freshness script');

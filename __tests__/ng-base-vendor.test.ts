@@ -11,6 +11,7 @@ import {
   buildNgBaseVendorMd,
   copyNgBaseSource,
   isVendoredNgBaseProject,
+  NG_BASE_EXPORTS_FILE,
   ngBaseEntryPoints,
   ngBaseTag,
   ngBaseTsconfigPaths,
@@ -20,6 +21,7 @@ import {
   resolveNgBaseLibraryDir,
   rewriteNgBaseStyleImports,
   setNgBaseTsconfigPaths,
+  writeNgBaseExportsFile,
 } from '../src/lib/ng-base-vendor';
 
 /**
@@ -81,6 +83,53 @@ function seedNgBaseRepo(dir: string): void {
   // ... and one with its own entry file name.
   write(join(lib, 'ui', 'ng-package.json'), '{ "lib": { "entryFile": "src/index.ts" } }\n');
   write(join(lib, 'ui', 'src', 'index.ts'), 'export const UI = 1;\n');
+}
+
+/**
+ * ng-base from 22.2.0 (`@angular/build:library`, migration `use-library-builder`): no
+ * `ng-package.json`, the entry points in `projects/ng-base/package.json#exports` (plain
+ * string targets, the stylesheet and i18n patterns first, as the migration writes them),
+ * the build output in the workspace `angular.json`.
+ */
+function seedNgBaseRepoWithExports(dir: string): void {
+  const lib = join(dir, 'projects', 'ng-base');
+  write(join(dir, 'LICENSE'), 'MIT\n');
+  write(
+    join(dir, 'angular.json'),
+    JSON.stringify({
+      projects: {
+        'ng-base': {
+          // As the 22.3 scaffold writes it: no outputPath, the builder defaults to dist/<project>.
+          architect: { build: { builder: '@angular/build:library', options: { tsConfig: 'projects/ng-base/tsconfig.lib.json' } } },
+          projectType: 'library',
+          root: 'projects/ng-base',
+        },
+      },
+    }),
+  );
+  write(
+    join(lib, 'package.json'),
+    JSON.stringify({
+      exports: {
+        './ui/styles/*': { default: './ui/styles/*', style: './ui/styles/*' },
+        './i18n/*': { default: './i18n/*' },
+        '.': './src/public-api.ts',
+        './auth': './auth/src/public-api.ts',
+        './auth/provide': './auth/provide/src/public-api.ts',
+        './ui': './ui/src/public-api.ts',
+      },
+      name: '@lenne.tech/ng-base',
+      peerDependencies: { '@angular/core': '^22.3.0', 'better-auth': '>=1.7.16 <1.8.0' },
+      version: '22.2.0',
+    }),
+  );
+  write(join(lib, 'tsconfig.lib.json'), '{}\n');
+  write(join(lib, 'ui', 'styles', 'theme.css'), "@import './palette.css';\n");
+  write(join(lib, 'src', 'public-api.ts'), "export * from './lib/config';\n");
+  write(join(lib, 'src', 'lib', 'config.ts'), 'export const LT = 1;\n');
+  write(join(lib, 'auth', 'src', 'public-api.ts'), 'export const A = 1;\n');
+  write(join(lib, 'auth', 'provide', 'src', 'public-api.ts'), 'export const P = 1;\n');
+  write(join(lib, 'ui', 'src', 'public-api.ts'), 'export const UI = 1;\n');
 }
 
 /** An Angular app (ng-base-starter shape) in npm mode. */
@@ -273,6 +322,189 @@ describe('tsconfig paths', () => {
     write(join(app, 'tsconfig.json'), '{ "compilerOptions": { ');
     expect(setNgBaseTsconfigPaths(app, 'vendor')).toBe('unparseable');
     expect(readFileSync(join(app, 'tsconfig.json'), 'utf8')).toBe('{ "compilerOptions": { ');
+  });
+});
+
+describe('exports layout (ng-base 22.2.0 on, @angular/build:library)', () => {
+  const expectedPaths = {
+    '@lenne.tech/ng-base': ['./src/core/src/public-api.ts'],
+    '@lenne.tech/ng-base/auth': ['./src/core/auth/src/public-api.ts'],
+    '@lenne.tech/ng-base/auth/provide': ['./src/core/auth/provide/src/public-api.ts'],
+    '@lenne.tech/ng-base/ui': ['./src/core/ui/src/public-api.ts'],
+  };
+
+  test('the mapping is derived from package.json#exports; patterns and stylesheets are no entry points', () => {
+    const repo = join(root, 'ng-base');
+    seedNgBaseRepoWithExports(repo);
+    const lib = join(repo, 'projects', 'ng-base');
+    expect(ngBaseTsconfigPaths(lib)).toEqual(expectedPaths);
+    expect(ngBaseEntryPoints(lib)).toEqual(['auth', 'auth/provide', 'ui']);
+    expect(resolveNgBaseLibraryDir(repo)).toBe(lib);
+  });
+
+  test('a target that is missing, a declaration, outside the tree or behind a link is not mapped', () => {
+    const lib = join(root, 'lib');
+    write(join(root, 'outside.ts'), '');
+    write(join(lib, 'src', 'public-api.ts'), '');
+    write(join(lib, 'types', 'index.d.ts'), '');
+    mkdirSync(join(lib, 'linked'), { recursive: true });
+    symlinkSync(join(root, 'outside.ts'), join(lib, 'linked', 'public-api.ts'));
+    write(
+      join(lib, 'package.json'),
+      JSON.stringify({
+        exports: {
+          '.': './src/public-api.ts',
+          './climb': '../outside.ts',
+          './gone': './gone/src/public-api.ts',
+          './linked': './linked/public-api.ts',
+          './nested/': './src/',
+          './types': './types/index.d.ts',
+          '../escape': './src/public-api.ts',
+        },
+        name: '@lenne.tech/ng-base',
+      }),
+    );
+    expect(Object.keys(ngBaseTsconfigPaths(lib))).toEqual(['@lenne.tech/ng-base']);
+  });
+
+  test('a package.json of another package, or one exporting no TypeScript, falls back to ng-package.json', () => {
+    const repo = join(root, 'ng-base');
+    seedNgBaseRepo(repo);
+    const lib = join(repo, 'projects', 'ng-base');
+    // The 22.1.x source: exports with the stylesheet pattern only.
+    const pkg = JSON.parse(readFileSync(join(lib, 'package.json'), 'utf8'));
+    write(join(lib, 'package.json'), JSON.stringify({ ...pkg, exports: { './ui/styles/*': './ui/styles/*' } }));
+    expect(Object.keys(ngBaseTsconfigPaths(lib)).sort()).toEqual([
+      '@lenne.tech/ng-base',
+      '@lenne.tech/ng-base/auth',
+      '@lenne.tech/ng-base/ui',
+    ]);
+    write(join(lib, 'package.json'), JSON.stringify({ exports: { './x': './src/public-api.ts' }, name: 'other' }));
+    expect(ngBaseTsconfigPaths(lib)['@lenne.tech/ng-base/x']).toBeUndefined();
+  });
+
+  test('the copy carries the exports in ng-base.exports.json, verbatim, and maps exactly like the source', () => {
+    const repo = join(root, 'ng-base');
+    seedNgBaseRepoWithExports(repo);
+    const lib = join(repo, 'projects', 'ng-base');
+    const core = join(root, 'app', 'src', 'core');
+    copyNgBaseSource(lib, core);
+    expect(filesystem.exists(join(core, 'package.json'))).toBe(false);
+    expect(ngBaseTsconfigPaths(core)).toEqual({});
+
+    expect(writeNgBaseExportsFile(lib, core)).toBe(true);
+    const record = JSON.parse(readFileSync(join(core, NG_BASE_EXPORTS_FILE), 'utf8'));
+    expect(record).toEqual({
+      exports: JSON.parse(readFileSync(join(lib, 'package.json'), 'utf8')).exports,
+      package: '@lenne.tech/ng-base',
+      version: '22.2.0',
+    });
+    // Key order survives, patterns first, as in the source.
+    expect(Object.keys(record.exports)[0]).toBe('./ui/styles/*');
+    expect(ngBaseTsconfigPaths(core)).toEqual(expectedPaths);
+    expect(ngBaseTsconfigPaths(core, '.')).toEqual(ngBaseTsconfigPaths(lib, '.'));
+  });
+
+  test('nothing is written for the ng-packagr layout', () => {
+    const repo = join(root, 'ng-base');
+    seedNgBaseRepo(repo);
+    const core = join(root, 'app', 'src', 'core');
+    copyNgBaseSource(join(repo, 'projects', 'ng-base'), core);
+    expect(writeNgBaseExportsFile(join(repo, 'projects', 'ng-base'), core)).toBe(false);
+    expect(filesystem.exists(join(core, NG_BASE_EXPORTS_FILE))).toBe(false);
+  });
+
+  test('a vendored tree a sync left with stale ng-package.json files maps the exports', () => {
+    const core = join(root, 'core');
+    write(join(core, 'ng-package.json'), '{ "lib": { "entryFile": "src/public-api.ts" } }');
+    write(join(core, 'old', 'ng-package.json'), '{ "lib": { "entryFile": "src/public-api.ts" } }');
+    write(join(core, 'old', 'src', 'public-api.ts'), '');
+    write(join(core, 'src', 'public-api.ts'), '');
+    write(join(core, 'auth', 'provide', 'src', 'public-api.ts'), '');
+    write(
+      join(core, NG_BASE_EXPORTS_FILE),
+      JSON.stringify({
+        exports: { '.': './src/public-api.ts', './auth/provide': './auth/provide/src/public-api.ts' },
+        package: '@lenne.tech/ng-base',
+        version: '22.2.0',
+      }),
+    );
+    expect(Object.keys(ngBaseTsconfigPaths(core))).toEqual(['@lenne.tech/ng-base', '@lenne.tech/ng-base/auth/provide']);
+    // A record of another package is no record of ng-base: the ng-package.json files decide.
+    write(join(core, NG_BASE_EXPORTS_FILE), JSON.stringify({ exports: { './x': './src/public-api.ts' }, package: 'x' }));
+    expect(Object.keys(ngBaseTsconfigPaths(core)).sort()).toEqual(['@lenne.tech/ng-base', '@lenne.tech/ng-base/old']);
+  });
+
+  test('vendor from a local checkout, then back to npm', async () => {
+    const repo = join(root, 'ng-base');
+    const app = join(root, 'app');
+    seedNgBaseRepoWithExports(repo);
+    seedAngularApp(app);
+    const helper = makeHelper();
+
+    const result = await helper.convertAngularAppToVendored({ dest: app, localSource: repo });
+    expect(result.version).toBe('22.2.0');
+    expect(result.entryPoints).toEqual(['auth', 'auth/provide', 'ui']);
+    expect(detectFrontendFramework(app)).toEqual({ kind: 'angular', mode: 'vendor' });
+    expect(filesystem.exists(join(app, 'src', 'core', NG_BASE_EXPORTS_FILE))).toBe('file');
+    expect(filesystem.exists(join(app, 'src', 'core', 'package.json'))).toBe(false);
+    const tsconfig = JSON.parse(
+      readFileSync(join(app, 'tsconfig.json'), 'utf8')
+        .replace(/^\/\*.*\*\/$/m, '')
+        .replace(/\/\/.*$/gm, ''),
+    );
+    expect(tsconfig.compilerOptions.paths).toEqual({ '@app/*': ['./src/app/*'], ...expectedPaths });
+    const vendorMd = readFileSync(join(app, 'src', 'core', 'VENDOR.md'), 'utf8');
+    expect(vendorMd).toContain(`\`${NG_BASE_EXPORTS_FILE}\``);
+    expect(vendorMd).not.toContain('ng-package.json');
+    expect(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies['better-auth']).toBe(
+      '>=1.7.16 <1.8.0',
+    );
+
+    await helper.convertAngularAppToNpmMode({ dest: app });
+    expect(filesystem.exists(join(app, 'src', 'core'))).toBe(false);
+    expect(readFileSync(join(app, 'tsconfig.json'), 'utf8')).not.toContain('@lenne.tech/ng-base');
+    expect(JSON.parse(readFileSync(join(app, 'package.json'), 'utf8')).dependencies['@lenne.tech/ng-base']).toBe(
+      '22.2.0',
+    );
+  });
+
+  test('npm mode finds the build where @angular/build:library writes it', () => {
+    const repo = join(root, 'ng-base');
+    seedNgBaseRepoWithExports(repo);
+    expect(resolveLocalNgBaseBuild(repo).error).toContain(join(repo, 'dist', 'ng-base', 'package.json'));
+    const workspace = JSON.parse(readFileSync(join(repo, 'angular.json'), 'utf8'));
+    const build = (dir: string): void =>
+      write(join(repo, dir, 'package.json'), JSON.stringify({ name: '@lenne.tech/ng-base' }));
+
+    // No outputPath: the builder's own default, dist/<project name>, relative to the workspace root.
+    workspace.projects = { lib: workspace.projects['ng-base'] };
+    write(join(repo, 'angular.json'), JSON.stringify(workspace));
+    build(join('dist', 'lib'));
+    expect(resolveLocalNgBaseBuild(repo)).toEqual({ distDir: join(repo, 'dist', 'lib') });
+
+    // An outputPath, as a string or { base }, wins.
+    workspace.projects.lib.architect.build.options.outputPath = 'out/str';
+    write(join(repo, 'angular.json'), JSON.stringify(workspace));
+    build(join('out', 'str'));
+    expect(resolveLocalNgBaseBuild(repo)).toEqual({ distDir: join(repo, 'out', 'str') });
+    workspace.projects.lib.architect.build.options.outputPath = { base: 'out/obj' };
+    write(join(repo, 'angular.json'), JSON.stringify(workspace));
+    build(join('out', 'obj'));
+    expect(resolveLocalNgBaseBuild(repo)).toEqual({ distDir: join(repo, 'out', 'obj') });
+  });
+
+  test('an ng-packagr target without outputPath leaves the decision to the ng-package.json dest', () => {
+    const repo = join(root, 'ng-base');
+    seedNgBaseRepo(repo);
+    write(
+      join(repo, 'angular.json'),
+      JSON.stringify({
+        projects: { lib: { architect: { build: { builder: '@angular/build:ng-packagr' } }, root: 'projects/ng-base' } },
+      }),
+    );
+    write(join(repo, 'dist', 'ng-base', 'package.json'), JSON.stringify({ name: '@lenne.tech/ng-base' }));
+    expect(resolveLocalNgBaseBuild(repo)).toEqual({ distDir: join(repo, 'dist', 'ng-base') });
   });
 });
 

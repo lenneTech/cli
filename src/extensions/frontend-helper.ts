@@ -26,6 +26,7 @@ import {
   setNgBaseTsconfigPaths,
   vendoredNgBaseVersion,
   vendorFreshnessScript,
+  writeNgBaseExportsFile,
 } from '../lib/ng-base-vendor';
 import { applyScaffoldIdentity } from '../lib/package-name';
 import { applyAngularSiteIdentity, applyNuxtSiteIdentity } from '../lib/site-identity';
@@ -573,7 +574,7 @@ export class FrontendHelper {
       libraryDir = resolveNgBaseLibraryDir(localSource);
       if (!libraryDir) {
         throw new Error(
-          `${localSource} is no ng-base source: expected projects/ng-base/index.ts + ng-package.json below it, or the library directory itself.`,
+          `${localSource} is no ng-base source: expected projects/ng-base/ (or the library directory itself) declaring its entry points in package.json#exports or ng-package.json, each with an existing file.`,
         );
       }
       try {
@@ -611,7 +612,7 @@ export class FrontendHelper {
       if (!libraryDir) {
         filesystem.remove(tmpClone);
         throw new Error(
-          `${upstreamRepoUrl}${ref ? ` (${ref})` : ''} has no projects/ng-base/index.ts — ng-base before 22.0.0 cannot be vendored.`,
+          `${upstreamRepoUrl}${ref ? ` (${ref})` : ''} has no projects/ng-base/ declaring its entry points (package.json#exports or ng-package.json) — ng-base before 22.0.0 cannot be vendored.`,
         );
       }
     }
@@ -619,12 +620,15 @@ export class FrontendHelper {
     const coreDir = path.join(dest, NG_BASE_CORE_DIR);
     let library: Record<string, any> = {};
     let entryPoints: string[] = [];
+    let exportsLayout = false;
     try {
       library = (filesystem.read(path.join(libraryDir, 'package.json'), 'json') as Record<string, any>) || {};
       if (!removeVendoredNgBase(dest) && filesystem.exists(coreDir)) {
         throw new Error(`${coreDir} is a symlink — refusing to replace it.`);
       }
       copyNgBaseSource(libraryDir, coreDir);
+      // From ng-base 22.2.0 the entry points live in package.json#exports, which the copy leaves behind.
+      exportsLayout = writeNgBaseExportsFile(libraryDir, coreDir);
       const license = path.join(libraryDir, '..', '..', 'LICENSE');
       if (filesystem.exists(license)) {
         filesystem.copy(license, path.join(coreDir, 'LICENSE'), { overwrite: true });
@@ -645,11 +649,11 @@ export class FrontendHelper {
         `  ⚠ tsconfig.json is ${tsconfig === 'missing' ? 'missing' : 'not parseable'} — add these compilerOptions.paths by hand: ${wanted}`,
       );
     } else if (tsconfig === 'no-entries') {
-      // resolveNgBaseLibraryDir already demanded a root ng-package.json with an existing entry
-      // file, so this only happens when the copy itself went wrong. Nothing else was changed
-      // yet: take the copy back so the app is left as it was.
+      // resolveNgBaseLibraryDir already demanded a root entry point with an existing file, so
+      // this only happens when the copy itself went wrong. Nothing else was changed yet: take
+      // the copy back so the app is left as it was.
       removeVendoredNgBase(dest);
-      throw new Error(`${coreDir} has no ng-package.json with an existing lib.entryFile — nothing to map.`);
+      throw new Error(`${coreDir} declares no entry point with an existing file — nothing to map.`);
     }
 
     // The tsconfig mapping reaches TypeScript only; the stylesheet imports need the vendored path too.
@@ -667,6 +671,7 @@ export class FrontendHelper {
       buildNgBaseVendorMd({
         commit,
         date: new Date().toISOString().slice(0, 10),
+        layout: exportsLayout ? 'exports' : 'ng-package',
         source: options.source || '`lt frontend convert-mode --to vendor`',
         version: library.version,
       }),

@@ -202,7 +202,7 @@ const ConvertModeCommand: GluegunCommand = {
           ? resolveLocalNgBaseBuild(source).error
           : resolveNgBaseLibraryDir(source)
             ? undefined
-            : `${source || '--frontend-framework-copy'} is no ng-base source: expected projects/ng-base/ng-package.json with an existing entry file.`;
+            : `${source || '--frontend-framework-copy'} is no ng-base source: expected projects/ng-base/ declaring its entry points (package.json#exports or ng-package.json) with existing files.`;
       if (problem) {
         error(problem);
         failRun(toolbox);
