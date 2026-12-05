@@ -9,9 +9,9 @@
  * database outlives the run — the CLI never drops it — so the API is migrated
  * before it starts, like every other environment (DEV-3289).
  *
- * Topology (for slug `svl`):
- *   - dev session  : svl.localhost / api.svl.localhost   → db `<…>-local`
- *   - test session : svl-test.localhost / api.svl-test.… → db `<…>-test`
+ * Topology (for slug `acme`):
+ *   - dev session  : acme.localhost / api.acme.localhost   → db `<…>-local`
+ *   - test session : acme-test.localhost / api.acme-test.… → db `<…>-test`
  *
  * Both halves run BUILT for speed + prod-fidelity: the API COMPILED (from `dist`,
  * because ts-node intermittently dies mid-run) and the App as the production Nitro
@@ -709,7 +709,7 @@ export async function bringUpTestSession(
  * playwright.config.ts (Playwright resolves CLI-over-config, it never appends —
  * `Runner._parseConfig` in playwright's `lib/runner/index.js` does
  * `result.reporter = [...configOverrides.reporter]`), silently dropping any
- * release gate a project wires in AS a reporter. SVL's DEV-2098 gate (`./tests/no-skips.reporter.ts`)
+ * release gate a project wires in AS a reporter. One project's DEV-2098 gate (`./tests/no-skips.reporter.ts`)
  * turns a run RED when a spec was skipped; the old `--reporter=line` here
  * clobbered it, so a skipped test passed with exit 0 under `--shard` — the exact
  * hole this closes. Omitting `--reporter` lets the configured reporters run (the
@@ -858,7 +858,7 @@ export function resolveTestSession(
   const names = testStackNames(shardIndex);
   const testIdentity = buildTestIdentity(baseIdentity, names.identitySuffix);
   // For a ticket worktree the caller passes the ticket dev DB (e.g.
-  // `svl-sports-system-2200`), so each ticket's test DB is its own
+  // `acme-shop-system-2200`), so each ticket's test DB is its own
   // (`…-2200-test[-<shard>]`) and tickets never share a test database.
   const baseDb = devDbName ?? deriveDbName(layout.apiDir, baseIdentity.slug);
   const dbName = deriveTestDbName(baseDb) + names.dbSuffix;
@@ -914,7 +914,7 @@ export async function runShardedTestSession(
       // every navigation) without loosening them for serial runs.
       // Reporter + shard args come from the shared helper, which deliberately
       // does NOT inject `--reporter` so the project's own release gate (e.g.
-      // SVL's DEV-2098 no-skips reporter) still runs under `--shard` (DEV-2676),
+      // a project's DEV-2098 no-skips reporter) still runs under `--shard` (DEV-2676),
       // and isolates the HTML report per shard.
       const reportDir = shardReportDir(layout.root, index);
       const { args, env: reporterEnv } = buildShardPlaywrightInvocation(
@@ -1168,7 +1168,7 @@ export function testAppEntryCandidates(): string[] {
  * built the App itself and that build failed or left no entry (`dev`, the slow fallback), or not at
  * all (`abort`) for a sibling shard that reuses shard 1's build and finds no entry. Its `dev` would
  * be a second `nuxt dev` on the same `NUXT_BUILD_DIR` and rewrite the build shard 1 serves from
- * (DEV-4180: 22 unrelated spec failures in GEQUMA under `--shard 2`).
+ * (DEV-4180: 22 unrelated spec failures in a customer project under `--shard 2`).
  */
 export function testAppStartPlan(opts: {
   appBuild: null | number;

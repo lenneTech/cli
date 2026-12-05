@@ -98,8 +98,8 @@ export function buildIdentity(root: string): DevIdentity {
  * `-test`, so the test stack runs on its own URLs / ports / Caddy block,
  * fully parallel to (and isolated from) the dev session.
  *
- *   svl.localhost      → svl-test.localhost
- *   api.svl.localhost  → api.svl-test.localhost
+ *   acme.localhost      → acme-test.localhost
+ *   api.acme.localhost  → api.acme-test.localhost
  */
 export function buildTestIdentity(base: DevIdentity, suffix = '-test'): DevIdentity {
   const slug = `${base.slug}${suffix}`;
@@ -120,8 +120,8 @@ export function buildTestIdentity(base: DevIdentity, suffix = '-test'): DevIdent
  * / DB — fully parallel to and isolated from every other ticket and the base
  * dev session.
  *
- *   svl.localhost      → svl-2200.localhost
- *   api.svl.localhost  → api.svl-2200.localhost
+ *   acme.localhost      → acme-2200.localhost
+ *   api.acme.localhost  → api.acme-2200.localhost
  *
  * Mechanically identical to {@link buildTestIdentity} (a named wrapper for
  * readability + intent at the call sites). `id` is already a clean slug (see

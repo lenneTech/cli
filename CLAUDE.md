@@ -729,10 +729,12 @@ consumer and no global key (`package.json#overrides`, reasons in `//overrides`).
   and the result then looks consistent while the override never applied (the first scoped variant
   still had `minimatch` 10.2.6 in five places).
 - A ranged key for a package that is also a direct dependency fails with `EOVERRIDE` when the range
-  covers the direct version (`rimraf@>=4`); `glob@<8` next to the direct `glob` 15 is fine.
+  covers the direct version (`rimraf@>=4`). A scoped `"rimraf": { "glob": "$glob" }` is fine.
 - `rimraf` is gone as a dependency: it only served `clean-build` and `reinit`, which now call
-  `node scripts/rm.mjs` (`fs.rmSync`). `fs-jetpack`'s own `rimraf` 2 stays; it calls `glob` 7
-  with `disableGlob: true`, and `glob` 7 is outside the advisory range.
+  `node scripts/rm.mjs` (`fs.rmSync`). `fs-jetpack`'s own `rimraf` 2 stays. Since 2026-12-05 its
+  `glob` is the direct `glob` 15 instead of 7.2.3, which GHSA-c6wh-w8c3-cv3g (`<=14.0.5`) covers
+  with no patched 7.x. That is safe only because fs-jetpack calls rimraf with `disableGlob: true`
+  (sync and async), so rimraf 2 loads glob but never calls its callback API, which 9+ removed.
 - Two dev-only advisories had no usable fix and went with the tools that pulled them in (see
   "jest → vitest, and ESLint without import-x"): `eslint-plugin-import-x` 4.17.1 (latest, pinned
   by `@lenne.tech/eslint-config-ts` 2.3.0) does `import { makeRe } from 'minimatch'`, which 11
@@ -860,7 +862,7 @@ Playwright applies a CLI `--reporter` as an OVERRIDE, not an append —
 (`playwright/lib/runner/index.js`, verified against playwright 1.61.1) — so passing
 it drops EVERY reporter a project wired into `playwright.config.ts`. `lt dev test
 --shard` used to hand each shard `--reporter=line`, silently clobbering a project's
-release-gate reporter (SVL's DEV-2098 `no-skips.reporter.ts`, which turns a run RED
+release-gate reporter (a project's DEV-2098 `no-skips.reporter.ts`, which turns a run RED
 when a spec is skipped) → a skipped spec passed with exit 0 under `--shard`
 (DEV-2676). Fix: `buildShardPlaywrightInvocation` ([src/lib/dev-test-session.ts](src/lib/dev-test-session.ts))
 passes NO `--reporter` and lets the project config own the list — Playwright
@@ -912,7 +914,7 @@ which belong to the developer's own build — and only for the stack that BUILDS
 (unsharded, or shard 1). Every bring-up starts with a silent teardown of its own stack,
 so shard 2 used to delete the build shard 1 had just produced, found no entry, and fell
 back to `nuxt dev` on the same `.nuxt-test` (DEV-4180, 22 unrelated spec failures in
-GEQUMA). A sibling shard without an entry now aborts (`testAppStartPlan`) instead of
+a customer project). A sibling shard without an entry now aborts (`testAppStartPlan`) instead of
 starting a second `nuxt dev` there.
 
 ### An out-of-sync lockfile is invisible to `npm install` — and only an npm you no longer run can write it <!-- Added: 2026-09-02 -->
@@ -2219,7 +2221,7 @@ tandem): an `lt dev up` API answered 200 on `<LAN address>:<internal port>`, whi
 through Caddy from the LAN address was aborted. `buildDevEnv` now forces `BIND_ADDRESS` and
 `NSC__HOSTNAME` to `127.0.0.1` for the API; `NSC__HOSTNAME` reaches `hostname` through
 nest-server's env merge, which runs last, so it also covers a config that does not read
-`BIND_ADDRESS` (SVL) or sets `0.0.0.0` itself (measured through nest-server 12.9.4's
+`BIND_ADDRESS` (a customer project) or sets `0.0.0.0` itself (measured through nest-server 12.9.4's
 `getEnvironmentConfig` in all three shapes). There is deliberately no opt-out: the internal port
 is not an entry point, and `lt dev tunnel` is the way to show a stack to another device.
 **Rule:** a component `lt dev` starts must bind loopback through a variable the framework

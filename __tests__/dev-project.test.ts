@@ -158,7 +158,7 @@ describe('dev-project', () => {
       expect(deriveTestDbName('crm-LOCAL')).toBe('crm-test');
     });
     test('multi-segment slug stays intact', () => {
-      expect(deriveTestDbName('svl-sports-system-local')).toBe('svl-sports-system-test');
+      expect(deriveTestDbName('acme-shop-system-local')).toBe('acme-shop-system-test');
     });
     test('no suffix to strip → still appends -test', () => {
       // Defensive: deriveDbName may return a custom name without -local.

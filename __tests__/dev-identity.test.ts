@@ -147,22 +147,22 @@ describe('dev-identity', () => {
 
   describe('buildTestIdentity', () => {
     const base: DevIdentity = {
-      root: '/tmp/svl',
-      slug: 'svl',
+      root: '/tmp/acme',
+      slug: 'acme',
       subdomains: {
-        api: { hostname: 'api.svl.localhost', isPrimaryApp: false, subdir: 'projects/api' },
-        app: { hostname: 'svl.localhost', isPrimaryApp: true, subdir: 'projects/app' },
+        api: { hostname: 'api.acme.localhost', isPrimaryApp: false, subdir: 'projects/api' },
+        app: { hostname: 'acme.localhost', isPrimaryApp: true, subdir: 'projects/app' },
       },
     };
 
     test('suffixes slug and rewrites every hostname', () => {
       const test = buildTestIdentity(base);
-      expect(test.slug).toBe('svl-test');
+      expect(test.slug).toBe('acme-test');
       // Primary app collapses to `<slug>-test.localhost` …
-      expect(test.subdomains.app.hostname).toBe('svl-test.localhost');
+      expect(test.subdomains.app.hostname).toBe('acme-test.localhost');
       expect(test.subdomains.app.isPrimaryApp).toBe(true);
       // … while non-primary subdomains keep their sub-prefix.
-      expect(test.subdomains.api.hostname).toBe('api.svl-test.localhost');
+      expect(test.subdomains.api.hostname).toBe('api.acme-test.localhost');
       expect(test.subdomains.api.isPrimaryApp).toBe(false);
     });
 
@@ -175,22 +175,22 @@ describe('dev-identity', () => {
 
     test('custom suffix is honored', () => {
       const test = buildTestIdentity(base, '-ci');
-      expect(test.slug).toBe('svl-ci');
-      expect(test.subdomains.app.hostname).toBe('svl-ci.localhost');
-      expect(test.subdomains.api.hostname).toBe('api.svl-ci.localhost');
+      expect(test.slug).toBe('acme-ci');
+      expect(test.subdomains.app.hostname).toBe('acme-ci.localhost');
+      expect(test.subdomains.api.hostname).toBe('api.acme-ci.localhost');
     });
 
     test('idempotent across distinct subdomains beyond api/app', () => {
       const richer: DevIdentity = {
-        root: '/tmp/svl',
-        slug: 'svl',
+        root: '/tmp/acme',
+        slug: 'acme',
         subdomains: {
           ...base.subdomains,
-          admin: { hostname: 'admin.svl.localhost', isPrimaryApp: false, subdir: 'projects/admin' },
+          admin: { hostname: 'admin.acme.localhost', isPrimaryApp: false, subdir: 'projects/admin' },
         },
       };
       const test = buildTestIdentity(richer);
-      expect(test.subdomains.admin.hostname).toBe('admin.svl-test.localhost');
+      expect(test.subdomains.admin.hostname).toBe('admin.acme-test.localhost');
     });
   });
 });

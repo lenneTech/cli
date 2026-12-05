@@ -282,7 +282,7 @@ describe('dev-env / buildDevEnv', () => {
   });
 
   test('exports legacy API_URL + SITE_URL aliases for projects that pre-date the NUXT_ convention', () => {
-    // Regression: RegioKonneX reads `process.env.API_URL` and `SITE_URL`
+    // Regression: a customer project reads `process.env.API_URL` and `SITE_URL`
     // directly in nuxt.config.ts. Without these aliases the app would
     // fall back to its compile-time default (localhost:3000) and yield
     // GraphQL fetch failures behind Caddy.

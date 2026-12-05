@@ -206,7 +206,7 @@ describe('applyPendingMigrations (DEV-3289)', () => {
     // the same config.env.ts + NSC__MONGOOSE__URI merge the API uses.
     writePkg({ 'migrate:up': 'node migrate up' });
     runChildInheritMock.mockResolvedValue(0);
-    const env = { NODE_ENV: 'local', NSC__MONGOOSE__URI: 'mongodb://127.0.0.1/svl-test' };
+    const env = { NODE_ENV: 'local', NSC__MONGOOSE__URI: 'mongodb://127.0.0.1/acme-test' };
 
     const outcome = await applyPendingMigrations({ apiDir, env, pm });
 

@@ -32,6 +32,6 @@ describe('deployment/turboops.json.ejs', () => {
   });
 
   test('emits exactly one `project` key', () => {
-    expect(Object.keys(JSON.parse(render('svl')))).toEqual(['project']);
+    expect(Object.keys(JSON.parse(render('acme')))).toEqual(['project']);
   });
 });

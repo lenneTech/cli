@@ -7,9 +7,9 @@
  * {@link resolveBaseRef} — so tickets are independent), each running its own
  * `lt dev` stack on a SUFFIXED identity:
  *
- *   ticket "DEV-2200"  →  id "2200"  →  svl-2200.localhost / api.svl-2200.localhost
- *                         worktree  <parent>/svl-2200/   branch feat/DEV-2200
- *                         DB svl-sports-system-2200   (empty at start, isolated)
+ *   ticket "DEV-2200"  →  id "2200"  →  acme-2200.localhost / api.acme-2200.localhost
+ *                         worktree  <parent>/acme-2200/   branch feat/DEV-2200
+ *                         DB acme-shop-system-2200   (empty at start, isolated)
  *
  * A worktree is "tagged" with its ticket by a `.lt-dev/ticket` marker file the
  * moment `lt ticket start` creates it. From then on EVERY `lt dev *` command run
@@ -147,7 +147,7 @@ interface DriverRunResult {
  *
  * Precise, not heuristic: it extracts the real regex literals from the file and
  * tests them against a SYNTHETIC ticket test-DB name — so an already-safe
- * allow-list (e.g. svl's `…-(?:[a-z0-9-]+-)?test…`) is correctly recognised and
+ * allow-list (e.g. `<base>-(?:[a-z0-9-]+-)?test…`) is correctly recognised and
  * a shard-only one (`…-test-\d+`) is correctly flagged.
  */
 export function checkGlobalSetupTicketSafe(layout: DevProjectLayout): GlobalSetupCheck {

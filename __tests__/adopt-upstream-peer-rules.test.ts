@@ -50,6 +50,17 @@ describe('adoptUpstreamPeerRules', () => {
   const allowed = (dest: string): Record<string, unknown> =>
     (load(read(dest)) as any)?.peerDependencyRules?.allowedVersions ?? {};
 
+  /**
+   * The rules the REAL nest-server file carries for the given packages: read, never assumed.
+   * nest-server 12.13.0 dropped `typeorm>ioredis` once typeorm accepted ioredis 6, and the
+   * hard-coded selector turned the sibling tests red with nothing changed in the CLI. The
+   * synthetic UPSTREAM fixture keeps that rule under test.
+   */
+  const upstreamRulesFor = (packages: string[]): string[] =>
+    Object.keys((load(readFileSync(FRAMEWORK_WS, 'utf8')) as any)?.peerDependencyRules?.allowedVersions ?? {}).filter(
+      (selector) => packages.includes(selectorSubject(selector)),
+    );
+
   const UPSTREAM = [
     'peerDependencyRules:',
     '  allowedVersions:',
@@ -227,11 +238,12 @@ describe('adoptUpstreamPeerRules', () => {
   });
 
   itSiblings(
-    'with the real nest-server and nest-server-starter files, the typeorm rule reaches the workspace root',
+    'with the real nest-server and nest-server-starter files, every framework rule for a project package reaches the workspace root',
     () => {
       // The smoke-test shape: lt-monorepo root, starter settings in projects/api,
       // typeorm added by the vendored core's import closure. Before the fix the
       // root ended up with `@swc/cli>chokidar` only, and `pnpm peers check` failed.
+      const projectPackages = ['typeorm', 'ioredis', '@nestjs/core'];
       const root = project('packages:\n  - projects/*\n');
       const api = join(root, 'projects', 'api');
       mkdirSync(api, { recursive: true });
@@ -244,14 +256,16 @@ describe('adoptUpstreamPeerRules', () => {
       adoptUpstreamPeerRules({
         dest: api,
         filesystem,
-        projectPackages: ['typeorm', 'ioredis', '@nestjs/core'],
+        projectPackages,
         upstreamWorkspaceYaml: readFileSync(FRAMEWORK_WS, 'utf8'),
       });
 
       hoistWorkspacePnpmConfig({ filesystem, projectDir: root, subProjects: ['projects/api'] });
 
       const rootAllowed = (load(read(root)) as any)?.peerDependencyRules?.allowedVersions ?? {};
-      expect(rootAllowed).toHaveProperty('typeorm>ioredis');
+      for (const selector of upstreamRulesFor(projectPackages)) {
+        expect(rootAllowed).toHaveProperty([selector]);
+      }
     },
   );
 
@@ -260,10 +274,11 @@ describe('adoptUpstreamPeerRules', () => {
     // adoption writes is what the project keeps.
     const starter = readFileSync(STARTER_WS, 'utf8');
     const dest = project(starter);
+    const projectPackages = ['typeorm', 'ioredis'];
     adoptUpstreamPeerRules({
       dest,
       filesystem,
-      projectPackages: ['typeorm', 'ioredis'],
+      projectPackages,
       upstreamWorkspaceYaml: readFileSync(FRAMEWORK_WS, 'utf8'),
     });
 
@@ -274,9 +289,14 @@ describe('adoptUpstreamPeerRules', () => {
       expect(at, `line lost: ${line}`).toBeGreaterThanOrEqual(0);
       remaining.splice(at, 1);
     }
-    // Only the rule (and its upstream reason) was added.
-    expect(remaining.every((line) => /^\s*#/.test(line) || line.includes('typeorm>ioredis'))).toBe(true);
-    expect(allowed(dest)).toHaveProperty('typeorm>ioredis');
+    // Only the framework's rules (and their upstream reasons) were added.
+    const expected = upstreamRulesFor(projectPackages);
+    expect(remaining.every((line) => /^\s*#/.test(line) || expected.some((selector) => line.includes(selector)))).toBe(
+      true,
+    );
+    for (const selector of expected) {
+      expect(allowed(dest)).toHaveProperty([selector]);
+    }
   });
 
   it('after a hoist, a later vendor conversion writes the rule to the workspace root', () => {

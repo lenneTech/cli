@@ -78,7 +78,7 @@ export function deriveDbName(apiDir: null | string, slug: string): string {
  * the API unit-test DB (`<…>-e2e`), so Playwright E2E never touches developer
  * or API-test data.
  *
- *   svl-sports-system-local → svl-sports-system-test
+ *   acme-shop-system-local → acme-shop-system-test
  *
  * Uses the `-test` suffix so it passes test-helper guards that only permit
  * local/test databases (name ending in `-local` | `-ci` | `-e2e` | `-test`).
@@ -92,10 +92,10 @@ export function deriveTestDbName(devDbName: string): string {
  * Derive the per-TICKET database name from the project's dev DB name, so each
  * ticket worktree reads/writes its OWN database and tickets never collide.
  *
- *   svl-sports-system-local + "2200" → svl-sports-system-2200
+ *   acme-shop-system-local + "2200" → acme-shop-system-2200
  *
  * The ticket's isolated `lt dev test` stack then derives its test DB from this
- * via {@link deriveTestDbName} → `svl-sports-system-2200-test`.
+ * via {@link deriveTestDbName} → `acme-shop-system-2200-test`.
  */
 export function deriveTicketDbName(devDbName: string, ticketId: string): string {
   const base = devDbName.replace(/-(local|dev)$/i, '');

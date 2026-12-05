@@ -34,7 +34,7 @@ describe('startTestApi', () => {
   let log: TestSessionLogger & { info: Mock; warn: Mock };
 
   /** The env the test API runs with — carries the TEST database, never the dev one. */
-  const apiEnv = { NODE_ENV: 'local', NSC__MONGOOSE__URI: 'mongodb://127.0.0.1/svl-test' };
+  const apiEnv = { NODE_ENV: 'local', NSC__MONGOOSE__URI: 'mongodb://127.0.0.1/acme-test' };
 
   const writePkg = (pkg: Record<string, unknown>) =>
     writeFileSync(join(apiDir, 'package.json'), JSON.stringify({ name: 'api', ...pkg }));
@@ -45,7 +45,7 @@ describe('startTestApi', () => {
   };
 
   const call = (skipBuild = false) =>
-    startTestApi({ apiDir, apiEnv, dbName: 'svl-test', log, logFile: join(apiDir, 'api.test.log'), skipBuild });
+    startTestApi({ apiDir, apiEnv, dbName: 'acme-test', log, logFile: join(apiDir, 'api.test.log'), skipBuild });
 
   /** `<pm> run <script>` exactly as the code under test resolves it for this dir. */
   const script = (name: string) => {
@@ -93,7 +93,7 @@ describe('startTestApi', () => {
     runChildInheritMock.mockResolvedValueOnce(0); // build
     runChildInheritMock.mockResolvedValueOnce(1); // migrate:up
 
-    await expect(call()).rejects.toThrow(migrationFailedError('svl-test', 1).message);
+    await expect(call()).rejects.toThrow(migrationFailedError('acme-test', 1).message);
     expect(spawnDetachedMock).not.toHaveBeenCalled();
   });
 
@@ -162,7 +162,7 @@ describe('startTestApi', () => {
     expect(runChildInheritMock).toHaveBeenNthCalledWith(2, bin, migrateArgs, { cwd: apiDir, env: apiEnv });
     expect(runChildInheritMock).toHaveBeenNthCalledWith(3, bin, seedArgs, { cwd: apiDir, env: apiEnv });
     expect(runChildInheritMock.mock.invocationCallOrder[2]).toBeLessThan(spawnDetachedMock.mock.invocationCallOrder[0]);
-    expect(log.info).toHaveBeenCalledWith(expect.stringContaining('seeded svl-test (seed:test)'));
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining('seeded acme-test (seed:test)'));
   });
 
   it('never runs a plain seed script: only seed:test is a contract for the test DB', async () => {
@@ -183,7 +183,7 @@ describe('startTestApi', () => {
     runChildInheritMock.mockResolvedValueOnce(0); // migrate:up
     runChildInheritMock.mockResolvedValueOnce(2); // seed:test
 
-    await expect(call()).rejects.toThrow(seedFailedError('svl-test', 2).message);
+    await expect(call()).rejects.toThrow(seedFailedError('acme-test', 2).message);
     expect(spawnDetachedMock).not.toHaveBeenCalled();
   });
 
@@ -232,21 +232,21 @@ describe('startTestApi', () => {
 
 describe('migrationFailedError', () => {
   it('names the test database and the exit code', () => {
-    const { message } = migrationFailedError('svl-test', 1);
+    const { message } = migrationFailedError('acme-test', 1);
     expect(message).toContain('migrate:up failed (exit 1)');
-    expect(message).toContain('"svl-test"');
+    expect(message).toContain('"acme-test"');
   });
 
   it('says the API was not started, so nobody goes looking for a crash', () => {
-    expect(migrationFailedError('svl-test', null).message).toMatch(/not started/);
+    expect(migrationFailedError('acme-test', null).message).toMatch(/not started/);
   });
 });
 
 describe('seedFailedError', () => {
   it('names the script, the test database and the exit code, and that the API was not started', () => {
-    const { message } = seedFailedError('svl-test', 2);
+    const { message } = seedFailedError('acme-test', 2);
     expect(message).toContain('seed:test failed (exit 2)');
-    expect(message).toContain('"svl-test"');
+    expect(message).toContain('"acme-test"');
     expect(message).toMatch(/not started/);
   });
 });

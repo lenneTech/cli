@@ -34,9 +34,9 @@ export interface QuickTunnel {
 
 /** Arguments for a quick-tunnel spawn. */
 export interface QuickTunnelOptions {
-  /** Hostname for the `Host:` header rewrite (e.g. `regiokonnex.localhost`). */
+  /** Hostname for the `Host:` header rewrite (e.g. `demo-project.localhost`). */
   hostHeader: string;
-  /** Local upstream URL (e.g. `https://regiokonnex.localhost`). */
+  /** Local upstream URL (e.g. `https://demo-project.localhost`). */
   upstreamUrl: string;
 }
 

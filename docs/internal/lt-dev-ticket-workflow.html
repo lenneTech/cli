@@ -258,10 +258,10 @@
           <g>
             <line x1="460" y1="92" x2="460" y2="140" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr)"/>
             <rect x="340" y="140" width="240" height="170" rx="14" fill="#f8fafc" stroke="#e2e8f0"/>
-            <text x="360" y="168" font-size="15" font-weight="800" fill="#0f172a">Projekt&nbsp;„svl"</text>
-            <text x="360" y="194" font-size="12.5" fill="#0e7490" font-family="monospace">svl.localhost</text>
-            <text x="360" y="214" font-size="12.5" fill="#0e7490" font-family="monospace">api.svl.localhost</text>
-            <text x="360" y="240" font-size="12" fill="#475569" font-family="monospace">DB&nbsp;svl-…-local</text>
+            <text x="360" y="168" font-size="15" font-weight="800" fill="#0f172a">Projekt&nbsp;„acme"</text>
+            <text x="360" y="194" font-size="12.5" fill="#0e7490" font-family="monospace">acme.localhost</text>
+            <text x="360" y="214" font-size="12.5" fill="#0e7490" font-family="monospace">api.acme.localhost</text>
+            <text x="360" y="240" font-size="12" fill="#475569" font-family="monospace">DB&nbsp;acme-…-local</text>
             <text x="360" y="262" font-size="12" fill="#475569" font-family="monospace">Ports&nbsp;4002/4003</text>
             <rect x="360" y="276" width="120" height="20" rx="10" fill="#ecfdf5"/><text x="420" y="290" text-anchor="middle" font-size="11" font-weight="700" fill="#047857">● up</text>
           </g>
@@ -288,7 +288,7 @@
 <span class="k">lt dev init</span>               <span class="c"># env-aware patchen + registrieren (idempotent)</span>
 
 <span class="c"># Täglich</span>
-<span class="k">lt dev up</span>                 <span class="c">→ <span class="s">https://svl.localhost</span> · <span class="s">https://api.svl.localhost</span></span>
+<span class="k">lt dev up</span>                 <span class="c">→ <span class="s">https://acme.localhost</span> · <span class="s">https://api.acme.localhost</span></span>
 <span class="k">lt dev status</span> <span class="a">--all</span>      <span class="c"># was läuft gerade? (alle Projekte)</span>
 <span class="k">lt dev down</span>               <span class="c"># sauber stoppen + Caddy-Block entfernen</span></pre>
 
@@ -330,7 +330,7 @@
         <rect x="0" y="0" width="920" height="380" fill="#ffffff"/>
         <!-- repo -->
         <rect x="40" y="150" width="180" height="90" rx="14" fill="url(#gRepo)"/>
-        <text x="130" y="184" text-anchor="middle" fill="#fff" font-size="15" font-weight="800" font-family="sans-serif">svl-sports-system</text>
+        <text x="130" y="184" text-anchor="middle" fill="#fff" font-size="15" font-weight="800" font-family="sans-serif">acme-shop-system</text>
         <text x="130" y="206" text-anchor="middle" fill="#c7d2fe" font-size="12" font-family="monospace">ein .git (geteilt)</text>
         <text x="130" y="224" text-anchor="middle" fill="#a5b4fc" font-size="11.5" font-family="monospace">branch: dev</text>
         <!-- 3 worktrees + stacks -->
@@ -338,35 +338,35 @@
           <g>
             <path d="M220 178 C 280 130, 300 110, 360 110" stroke="#a78bfa" stroke-width="2" fill="none" marker-end="url(#arr2)"/>
             <rect x="360" y="78" width="210" height="66" rx="12" fill="#f5f3ff" stroke="#ddd6fe"/>
-            <text x="376" y="104" font-size="13.5" font-weight="800" fill="#5b21b6">worktree · svl-2200</text>
+            <text x="376" y="104" font-size="13.5" font-weight="800" fill="#5b21b6">worktree · acme-2200</text>
             <text x="376" y="124" font-size="11.5" fill="#6d28d9" font-family="monospace">branch feat/DEV-2200</text>
             <path d="M570 111 H 610" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr2)"/>
             <rect x="610" y="78" width="270" height="66" rx="12" fill="#ecfeff" stroke="#a5f3fc"/>
-            <text x="626" y="100" font-size="12" fill="#0e7490" font-family="monospace">svl-2200.localhost</text>
-            <text x="626" y="118" font-size="12" fill="#0e7490" font-family="monospace">api.svl-2200.localhost</text>
-            <text x="626" y="136" font-size="11.5" fill="#475569" font-family="monospace">DB svl-…-2200 · Ports 40xx</text>
+            <text x="626" y="100" font-size="12" fill="#0e7490" font-family="monospace">acme-2200.localhost</text>
+            <text x="626" y="118" font-size="12" fill="#0e7490" font-family="monospace">api.acme-2200.localhost</text>
+            <text x="626" y="136" font-size="11.5" fill="#475569" font-family="monospace">DB acme-…-2200 · Ports 40xx</text>
           </g>
           <g>
             <path d="M220 195 H 360" stroke="#a78bfa" stroke-width="2" fill="none" marker-end="url(#arr2)"/>
             <rect x="360" y="162" width="210" height="66" rx="12" fill="#f5f3ff" stroke="#ddd6fe"/>
-            <text x="376" y="188" font-size="13.5" font-weight="800" fill="#5b21b6">worktree · svl-2201</text>
+            <text x="376" y="188" font-size="13.5" font-weight="800" fill="#5b21b6">worktree · acme-2201</text>
             <text x="376" y="208" font-size="11.5" fill="#6d28d9" font-family="monospace">branch feat/DEV-2201</text>
             <path d="M570 195 H 610" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr2)"/>
             <rect x="610" y="162" width="270" height="66" rx="12" fill="#ecfeff" stroke="#a5f3fc"/>
-            <text x="626" y="184" font-size="12" fill="#0e7490" font-family="monospace">svl-2201.localhost</text>
-            <text x="626" y="202" font-size="12" fill="#0e7490" font-family="monospace">api.svl-2201.localhost</text>
-            <text x="626" y="220" font-size="11.5" fill="#475569" font-family="monospace">DB svl-…-2201 · Ports 40xx</text>
+            <text x="626" y="184" font-size="12" fill="#0e7490" font-family="monospace">acme-2201.localhost</text>
+            <text x="626" y="202" font-size="12" fill="#0e7490" font-family="monospace">api.acme-2201.localhost</text>
+            <text x="626" y="220" font-size="11.5" fill="#475569" font-family="monospace">DB acme-…-2201 · Ports 40xx</text>
           </g>
           <g>
             <path d="M220 212 C 280 260, 300 280, 360 280" stroke="#a78bfa" stroke-width="2" fill="none" marker-end="url(#arr2)"/>
             <rect x="360" y="246" width="210" height="66" rx="12" fill="#f5f3ff" stroke="#ddd6fe"/>
-            <text x="376" y="272" font-size="13.5" font-weight="800" fill="#5b21b6">worktree · svl-login-fix</text>
+            <text x="376" y="272" font-size="13.5" font-weight="800" fill="#5b21b6">worktree · acme-login-fix</text>
             <text x="376" y="292" font-size="11.5" fill="#6d28d9" font-family="monospace">branch feat/login-fix</text>
             <path d="M570 279 H 610" stroke="#94a3b8" stroke-width="2" marker-end="url(#arr2)"/>
             <rect x="610" y="246" width="270" height="66" rx="12" fill="#ecfeff" stroke="#a5f3fc"/>
-            <text x="626" y="268" font-size="12" fill="#0e7490" font-family="monospace">svl-login-fix.localhost</text>
-            <text x="626" y="286" font-size="12" fill="#0e7490" font-family="monospace">api.svl-login-fix.localhost</text>
-            <text x="626" y="304" font-size="11.5" fill="#475569" font-family="monospace">DB svl-…-login-fix · Ports 40xx</text>
+            <text x="626" y="268" font-size="12" fill="#0e7490" font-family="monospace">acme-login-fix.localhost</text>
+            <text x="626" y="286" font-size="12" fill="#0e7490" font-family="monospace">api.acme-login-fix.localhost</text>
+            <text x="626" y="304" font-size="11.5" fill="#475569" font-family="monospace">DB acme-…-login-fix · Ports 40xx</text>
           </g>
         </g>
         <text x="460" y="356" text-anchor="middle" font-size="12.5" fill="#64748b" font-family="sans-serif">Ticket-ID auch ohne Ticket möglich: ein freier Feature-Name funktioniert genauso (z.&nbsp;B. „login-fix").</text>
@@ -376,8 +376,8 @@
 
     <h3>So einfach geht's</h3>
 <pre><span class="k">lt ticket start</span> <span class="a">DEV-2200</span>           <span class="c"># fetch + worktree aus dem Basis-Branch + install + lt dev up</span>
-                                <span class="c">→ <span class="s">https://svl-2200.localhost</span> · DB svl-…-2200 (leer)</span>
-<span class="k">lt ticket start</span> <span class="a">login-fix</span>          <span class="c"># kein Ticket? freier Name → svl-login-fix.localhost</span>
+                                <span class="c">→ <span class="s">https://acme-2200.localhost</span> · DB acme-…-2200 (leer)</span>
+<span class="k">lt ticket start</span> <span class="a">login-fix</span>          <span class="c"># kein Ticket? freier Name → acme-login-fix.localhost</span>
 <span class="k">lt ticket start</span> <span class="a">DEV-2200 --as cof</span>  <span class="c"># Kurzname überschreiben; --branch / --base ebenso</span>
 
 <span class="k">lt ticket list</span>                    <span class="c"># Dashboard: alle Tickets + URLs + Branch + Status + DB</span>
@@ -500,14 +500,14 @@
           <text x="84" y="72" font-size="15" font-weight="800" fill="#5b21b6">Ticket 2200 · Test-Stack</text>
           <rect x="84" y="92" width="150" height="26" rx="8" fill="#fff" stroke="#ddd6fe"/><text x="159" y="110" text-anchor="middle" font-size="12" fill="#6d28d9" font-family="monospace">api · Port 4500</text>
           <rect x="248" y="92" width="150" height="26" rx="8" fill="#fff" stroke="#ddd6fe"/><text x="323" y="110" text-anchor="middle" font-size="12" fill="#6d28d9" font-family="monospace">app · Port 4501</text>
-          <rect x="84" y="128" width="314" height="26" rx="8" fill="#ede9fe"/><text x="241" y="146" text-anchor="middle" font-size="12" fill="#5b21b6" font-family="monospace">DB svl-…-2200-test (eigener Reset)</text>
+          <rect x="84" y="128" width="314" height="26" rx="8" fill="#ede9fe"/><text x="241" y="146" text-anchor="middle" font-size="12" fill="#5b21b6" font-family="monospace">DB acme-…-2200-test (eigener Reset)</text>
           <rect x="84" y="166" width="314" height="26" rx="8" fill="#ecfdf5"/><text x="241" y="184" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">✓ 2 passed</text>
 
           <rect x="490" y="40" width="370" height="170" rx="16" fill="#ecfeff" stroke="#a5f3fc"/>
           <text x="514" y="72" font-size="15" font-weight="800" fill="#0e7490">Ticket 2201 · Test-Stack</text>
           <rect x="514" y="92" width="150" height="26" rx="8" fill="#fff" stroke="#a5f3fc"/><text x="589" y="110" text-anchor="middle" font-size="12" fill="#0e7490" font-family="monospace">api · Port 4502</text>
           <rect x="678" y="92" width="150" height="26" rx="8" fill="#fff" stroke="#a5f3fc"/><text x="753" y="110" text-anchor="middle" font-size="12" fill="#0e7490" font-family="monospace">app · Port 4503</text>
-          <rect x="514" y="128" width="314" height="26" rx="8" fill="#cffafe"/><text x="671" y="146" text-anchor="middle" font-size="12" fill="#0e7490" font-family="monospace">DB svl-…-2201-test (eigener Reset)</text>
+          <rect x="514" y="128" width="314" height="26" rx="8" fill="#cffafe"/><text x="671" y="146" text-anchor="middle" font-size="12" fill="#0e7490" font-family="monospace">DB acme-…-2201-test (eigener Reset)</text>
           <rect x="514" y="166" width="314" height="26" rx="8" fill="#ecfdf5"/><text x="671" y="184" text-anchor="middle" font-size="12" font-weight="700" fill="#047857">✓ 2 passed</text>
         </g>
         <text x="460" y="234" text-anchor="middle" font-size="12.5" fill="#64748b" font-family="sans-serif">Gleichzeitig gebunden · distinkte Ports 4500/4501 vs. 4502/4503 · keine Kollision (live verifiziert)</text>

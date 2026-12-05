@@ -41,8 +41,8 @@ describe('cloudflared', () => {
   describe('buildQuickTunnelArgs', () => {
     test('passes upstream URL and host-header rewrite + disables TLS verify', () => {
       const args = buildQuickTunnelArgs({
-        hostHeader: 'regiokonnex.localhost',
-        upstreamUrl: 'https://regiokonnex.localhost',
+        hostHeader: 'demo-project.localhost',
+        upstreamUrl: 'https://demo-project.localhost',
       });
       // Order doesn't matter for cloudflared, but stable order helps tests
       // and lets users copy-paste the equivalent invocation.
@@ -51,9 +51,9 @@ describe('cloudflared', () => {
         '--no-autoupdate',
         '--no-tls-verify',
         '--http-host-header',
-        'regiokonnex.localhost',
+        'demo-project.localhost',
         '--url',
-        'https://regiokonnex.localhost',
+        'https://demo-project.localhost',
       ]);
     });
 

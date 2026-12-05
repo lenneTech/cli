@@ -380,20 +380,20 @@ describe('dev-state', () => {
     afterEach(() => rmSync(otherRoot, { force: true, recursive: true }));
 
     const register = (path: string) =>
-      saveRegistry({ projects: { svl: { internalPorts: {}, path, subdomains: {} } }, version: 1 });
+      saveRegistry({ projects: { acme: { internalPorts: {}, path, subdomains: {} } }, version: 1 });
 
     test('no registry entry → null', () => {
-      expect(detectSlugConflict('svl', projectRoot)).toBeNull();
+      expect(detectSlugConflict('acme', projectRoot)).toBeNull();
     });
 
     test('entry belongs to THIS checkout → null', () => {
       register(projectRoot);
-      expect(detectSlugConflict('svl', projectRoot)).toBeNull();
+      expect(detectSlugConflict('acme', projectRoot)).toBeNull();
     });
 
     test('entry points to ANOTHER checkout (no session) → conflict, not alive', () => {
       register(otherRoot);
-      const c = detectSlugConflict('svl', projectRoot);
+      const c = detectSlugConflict('acme', projectRoot);
       expect(c).not.toBeNull();
       expect(c!.otherPath).toBe(otherRoot);
       expect(c!.otherSessionAlive).toBe(false);
@@ -402,14 +402,14 @@ describe('dev-state', () => {
     test('another checkout with a LIVE session → otherSessionAlive true', () => {
       register(otherRoot);
       saveSession(otherRoot, { pids: { api: process.pid }, startedAt: '2026-01-01T00:00:00.000Z' });
-      expect(detectSlugConflict('svl', projectRoot)?.otherSessionAlive).toBe(true);
+      expect(detectSlugConflict('acme', projectRoot)?.otherSessionAlive).toBe(true);
     });
 
     test('another checkout with a DEAD session → otherSessionAlive false', () => {
       register(otherRoot);
       // 4194303 = max valid PID range but no such process is running.
       saveSession(otherRoot, { pids: { api: 4194303 }, startedAt: '2026-01-01T00:00:00.000Z' });
-      expect(detectSlugConflict('svl', projectRoot)?.otherSessionAlive).toBe(false);
+      expect(detectSlugConflict('acme', projectRoot)?.otherSessionAlive).toBe(false);
     });
   });
 

@@ -264,18 +264,18 @@ describe('dev-ticket', () => {
   });
 
   describe('buildTicketIdentity', () => {
-    const base = buildIdentityFixture('svl');
+    const base = buildIdentityFixture('acme');
     test('suffixes slug + every hostname with the id', () => {
       const t = buildTicketIdentity(base, '2200');
-      expect(t.slug).toBe('svl-2200');
-      expect(t.subdomains.app.hostname).toBe('svl-2200.localhost');
-      expect(t.subdomains.api.hostname).toBe('api.svl-2200.localhost');
+      expect(t.slug).toBe('acme-2200');
+      expect(t.subdomains.app.hostname).toBe('acme-2200.localhost');
+      expect(t.subdomains.api.hostname).toBe('api.acme-2200.localhost');
     });
   });
 
   describe('deriveTicketDbName', () => {
     test('strips -local/-dev and appends the id', () => {
-      expect(deriveTicketDbName('svl-sports-system-local', '2200')).toBe('svl-sports-system-2200');
+      expect(deriveTicketDbName('acme-shop-system-local', '2200')).toBe('acme-shop-system-2200');
       expect(deriveTicketDbName('crm-dev', 'checkout')).toBe('crm-checkout');
     });
   });
@@ -287,7 +287,7 @@ describe('dev-ticket', () => {
     // thing there, not a wrong behaviour of the function.
     test('sibling of the main repo, named <slug>-<id>', () => {
       const parent = join('/Users', 'x', 'code');
-      expect(worktreePathFor(join(parent, 'svl-sports-system'), 'svl', '2200')).toBe(join(parent, 'svl-2200'));
+      expect(worktreePathFor(join(parent, 'acme-shop-system'), 'acme', '2200')).toBe(join(parent, 'acme-2200'));
     });
   });
 
@@ -311,7 +311,7 @@ describe('dev-ticket', () => {
     let root: string;
     beforeEach(() => {
       root = makeTempDir('lt-ticket-resolve-');
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'svl' }));
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'acme' }));
       mkdirSync(join(root, 'projects', 'api'), { recursive: true });
       mkdirSync(join(root, 'projects', 'app'), { recursive: true });
     });
@@ -327,24 +327,24 @@ describe('dev-ticket', () => {
     test('no marker → plain project identity', () => {
       const res = resolveDevIdentity(layoutFor(root));
       expect(res.ticket).toBeNull();
-      expect(res.identity.slug).toBe('svl');
-      expect(res.dbName).toBe('svl-local');
+      expect(res.identity.slug).toBe('acme');
+      expect(res.dbName).toBe('acme-local');
     });
 
     test('marker → suffixed identity + per-ticket DB', () => {
       writeTicketMarker(root, '2200');
       const res = resolveDevIdentity(layoutFor(root));
       expect(res.ticket).toBe('2200');
-      expect(res.identity.slug).toBe('svl-2200');
-      expect(res.identity.subdomains.app.hostname).toBe('svl-2200.localhost');
-      expect(res.dbName).toBe('svl-2200');
+      expect(res.identity.slug).toBe('acme-2200');
+      expect(res.identity.subdomains.app.hostname).toBe('acme-2200.localhost');
+      expect(res.dbName).toBe('acme-2200');
     });
 
     test('explicit --ticket option overrides the marker (raw name → id)', () => {
       writeTicketMarker(root, '2200');
       const res = resolveDevIdentity(layoutFor(root), { ticket: 'DEV-2201' });
       expect(res.ticket).toBe('2201');
-      expect(res.identity.slug).toBe('svl-2201');
+      expect(res.identity.slug).toBe('acme-2201');
     });
 
     test('marker file is written under .lt-dev/', () => {
@@ -357,7 +357,7 @@ describe('dev-ticket', () => {
     let root: string;
     beforeEach(() => {
       root = makeTempDir('lt-ticket-gs-');
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'svl' }));
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'acme' }));
       mkdirSync(join(root, 'projects', 'api'), { recursive: true });
       mkdirSync(join(root, 'projects', 'app'), { recursive: true });
     });
@@ -387,9 +387,9 @@ describe('dev-ticket', () => {
       expect(r.ticketSafe).toBe(true);
     });
 
-    test('permissive allow-list (svl reference) → ticketSafe: true', () => {
+    test('permissive allow-list (reference pattern) → ticketSafe: true', () => {
       // Synthetic DB samples are `<base>-tkprobe-test[-2]`, where <base> is the
-      // project slug ("svl" from package.json). Mirror the real svl pattern:
+      // project slug ("acme" from package.json). Mirror the reference pattern:
       //   /^<base>-(?:[a-z0-9-]+-)?test(?:-\d+)?$/
       const gsDir = join(root, 'projects', 'app', 'tests');
       mkdirSync(gsDir, { recursive: true });
@@ -398,7 +398,7 @@ describe('dev-ticket', () => {
         [
           "import { MongoClient } from 'mongodb';",
           'function isAllowedDb(name: string) {',
-          '  return /^svl-(?:[a-z0-9-]+-)?test(?:-\\d+)?$/.test(name);',
+          '  return /^acme-(?:[a-z0-9-]+-)?test(?:-\\d+)?$/.test(name);',
           '}',
           'export default async function () {',
           '  const uri = process.env.MONGO_URI!;',
@@ -412,7 +412,7 @@ describe('dev-ticket', () => {
     });
 
     test('shard-only allow-list (rejects ticket DBs) → ticketSafe: false', () => {
-      // `svl-2200-test` is rejected by `^svl-test(?:-\d+)?$`; `lt dev doctor` must
+      // `acme-2200-test` is rejected by `^acme-test(?:-\d+)?$`; `lt dev doctor` must
       // WARN so the project broadens the allow-list before ticket E2E can run.
       const gsDir = join(root, 'projects', 'app', 'tests');
       mkdirSync(gsDir, { recursive: true });
@@ -420,7 +420,7 @@ describe('dev-ticket', () => {
         join(gsDir, 'global-setup.ts'),
         [
           'function isAllowedDb(name: string) {',
-          '  return /^svl-test(?:-\\d+)?$/.test(name);',
+          '  return /^acme-test(?:-\\d+)?$/.test(name);',
           '}',
           'export default async function () {',
           '  const uri = process.env.MONGO_URI!;',
@@ -442,7 +442,7 @@ describe('dev-ticket', () => {
         [
           'function isAllowedDb(name: string) {',
           '  const half = 100 / 2; // looks like a regex literal to a naive scanner',
-          '  return /^svl-(?:[a-z0-9-]+-)?test$/.test(name) && half > 0;',
+          '  return /^acme-(?:[a-z0-9-]+-)?test$/.test(name) && half > 0;',
           '}',
           'export default async function () {',
           '  await emptyDatabase();',

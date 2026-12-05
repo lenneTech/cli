@@ -39,9 +39,9 @@ import { isNonInteractive } from '../../lib/workspace-integration';
  *   4. `lt dev up` → own URLs (`<slug>-<id>.localhost` / `api.<slug>-<id>…`),
  *      own ports, own Caddy block, own EMPTY DB (`<base>-<id>`).
  *
- *   lt ticket start DEV-2200            → svl-2200.localhost      (branch feat/DEV-2200)
- *   lt ticket start checkout-refactor   → svl-checkout-refactor.localhost
- *   lt ticket start DEV-2200 --as cof   → svl-cof.localhost
+ *   lt ticket start DEV-2200            → acme-2200.localhost      (branch feat/DEV-2200)
+ *   lt ticket start checkout-refactor   → acme-checkout-refactor.localhost
+ *   lt ticket start DEV-2200 --as cof   → acme-cof.localhost
  */
 const StartCommand: GluegunCommand = {
   description: 'Start an isolated parallel dev env for a ticket/feature (worktree + lt dev up)',

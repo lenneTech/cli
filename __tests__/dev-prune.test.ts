@@ -73,13 +73,13 @@ describe('dev-prune', () => {
       git(repo, 'branch', 'feat/DEV-2381');
       const plan = planOrphanTicketDbSweep({
         mainRepoRoot: repo,
-        observedDbNames: ['svl-2381', 'svl-2381-test', 'svl-2381-test-1', 'svl-2381-test-2', 'svl-local'],
-        projectDevDb: 'svl-local',
+        observedDbNames: ['acme-2381', 'acme-2381-test', 'acme-2381-test-1', 'acme-2381-test-2', 'acme-local'],
+        projectDevDb: 'acme-local',
         registry: emptyRegistry(),
-        slug: 'svl',
+        slug: 'acme',
       });
-      expect(plan.targets.sort()).toEqual(['svl-2381', 'svl-2381-test', 'svl-2381-test-1', 'svl-2381-test-2']);
-      expect(plan.targets).not.toContain('svl-local');
+      expect(plan.targets.sort()).toEqual(['acme-2381', 'acme-2381-test', 'acme-2381-test-1', 'acme-2381-test-2']);
+      expect(plan.targets).not.toContain('acme-local');
     });
 
     test('a LIVE worktree shields its ticket databases', () => {
@@ -90,10 +90,10 @@ describe('dev-prune', () => {
       git(repo, 'worktree', 'add', '-q', wt, 'feat/DEV-2381');
       const plan = planOrphanTicketDbSweep({
         mainRepoRoot: repo,
-        observedDbNames: ['svl-2381', 'svl-2381-test'],
-        projectDevDb: 'svl-local',
+        observedDbNames: ['acme-2381', 'acme-2381-test'],
+        projectDevDb: 'acme-local',
         registry: emptyRegistry(),
-        slug: 'svl',
+        slug: 'acme',
       });
       expect(plan.targets).toEqual([]);
     });
@@ -103,13 +103,13 @@ describe('dev-prune', () => {
       const livePath = mkdtempSync(join(tmpdir(), 'lt-prune-live-'));
       cleanups.push(livePath);
       const registry = emptyRegistry();
-      registry.projects['svl-2381'] = { internalPorts: {}, path: livePath, subdomains: {} };
+      registry.projects['acme-2381'] = { internalPorts: {}, path: livePath, subdomains: {} };
       const plan = planOrphanTicketDbSweep({
         mainRepoRoot: repo,
-        observedDbNames: ['svl-2381'],
-        projectDevDb: 'svl-local',
+        observedDbNames: ['acme-2381'],
+        projectDevDb: 'acme-local',
         registry,
-        slug: 'svl',
+        slug: 'acme',
       });
       expect(plan.targets).toEqual([]);
     });
@@ -117,22 +117,22 @@ describe('dev-prune', () => {
     test('`lt ticket stop --keep-db` records are never collected', () => {
       git(repo, 'branch', 'feat/DEV-2381');
       const registry = emptyRegistry();
-      registry.projects['svl'] = {
-        dbName: 'svl-local',
+      registry.projects['acme'] = {
+        dbName: 'acme-local',
         internalPorts: {},
-        keptDbs: ['svl-2381'],
+        keptDbs: ['acme-2381'],
         path: repo,
         subdomains: {},
       };
       const plan = planOrphanTicketDbSweep({
         mainRepoRoot: repo,
-        observedDbNames: ['svl-2381', 'svl-2381-test'],
-        projectDevDb: 'svl-local',
+        observedDbNames: ['acme-2381', 'acme-2381-test'],
+        projectDevDb: 'acme-local',
         registry,
-        slug: 'svl',
+        slug: 'acme',
       });
-      expect(plan.targets).toEqual(['svl-2381-test']);
-      expect(plan.protected).toContain('svl-2381');
+      expect(plan.targets).toEqual(['acme-2381-test']);
+      expect(plan.protected).toContain('acme-2381');
     });
 
     test('SIBLING SHIELD: a registered project whose base extends ours is untouchable', () => {
@@ -164,9 +164,9 @@ describe('dev-prune', () => {
       const plan = planOrphanTicketDbSweep({
         mainRepoRoot: repo,
         observedDbNames: null,
-        projectDevDb: 'svl-local',
+        projectDevDb: 'acme-local',
         registry: emptyRegistry(),
-        slug: 'svl',
+        slug: 'acme',
       });
       expect(plan.targets).toEqual([]);
     });
@@ -179,26 +179,26 @@ describe('dev-prune', () => {
       cleanups.push(wt);
       rmSync(wt, { force: true, recursive: true });
       git(repo, 'worktree', 'add', '-q', wt, 'feat/DEV-2381');
-      expect(listLiveTicketIds(repo, emptyRegistry(), 'svl')).toContain('2381');
+      expect(listLiveTicketIds(repo, emptyRegistry(), 'acme')).toContain('2381');
     });
   });
 
   describe('planStaleShardDbSweep', () => {
     test('collects only numeric shard suffixes of the project test DB', () => {
       const targets = planStaleShardDbSweep({
-        observedDbNames: ['svl-test-1', 'svl-test-2', 'svl-test', 'svl-local', 'svl-test-x', 'svl-2381-test-1'],
-        projectDevDb: 'svl-local',
+        observedDbNames: ['acme-test-1', 'acme-test-2', 'acme-test', 'acme-local', 'acme-test-x', 'acme-2381-test-1'],
+        projectDevDb: 'acme-local',
         projectRoot: repo,
       });
-      expect(targets.sort()).toEqual(['svl-test-1', 'svl-test-2']);
+      expect(targets.sort()).toEqual(['acme-test-1', 'acme-test-2']);
     });
 
     test('a live test session shields all shard DBs', () => {
       mkdirSync(join(repo, '.lt-dev'), { recursive: true });
       writeFileSync(join(repo, '.lt-dev', 'state.test.1.json'), '{}');
       const targets = planStaleShardDbSweep({
-        observedDbNames: ['svl-test-1'],
-        projectDevDb: 'svl-local',
+        observedDbNames: ['acme-test-1'],
+        projectDevDb: 'acme-local',
         projectRoot: repo,
       });
       expect(targets).toEqual([]);

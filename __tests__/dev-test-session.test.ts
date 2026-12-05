@@ -91,10 +91,10 @@ describe('dev-test-session', () => {
     };
     baseIdentity = {
       root: projectRoot,
-      slug: 'svl',
+      slug: 'acme',
       subdomains: {
-        api: { hostname: 'api.svl.localhost', isPrimaryApp: false, subdir: 'projects/api' },
-        app: { hostname: 'svl.localhost', isPrimaryApp: true, subdir: 'projects/app' },
+        api: { hostname: 'api.acme.localhost', isPrimaryApp: false, subdir: 'projects/api' },
+        app: { hostname: 'acme.localhost', isPrimaryApp: true, subdir: 'projects/app' },
       },
     };
   });
@@ -112,9 +112,9 @@ describe('dev-test-session', () => {
       // apiDir does not exist on disk → deriveDbName falls back to <slug>-local
       // → deriveTestDbName strips -local and appends -test.
       const { dbName, testIdentity } = resolveTestSession({ ...layout, apiDir: null }, baseIdentity);
-      expect(testIdentity.slug).toBe('svl-test');
-      expect(testIdentity.subdomains.app.hostname).toBe('svl-test.localhost');
-      expect(dbName).toBe('svl-test');
+      expect(testIdentity.slug).toBe('acme-test');
+      expect(testIdentity.subdomains.app.hostname).toBe('acme-test.localhost');
+      expect(dbName).toBe('acme-test');
     });
 
     test('honors a custom dbName from config.env.ts', () => {
@@ -130,10 +130,10 @@ describe('dev-test-session', () => {
     test('per-ticket devDbName override → test DB derived from the ticket DB (+ shard suffix)', () => {
       // `lt ticket test` passes the ticket dev DB so each ticket gets its OWN
       // test DB (never shared between tickets), and sharding still appends `-<i>`.
-      const a = resolveTestSession(layout, baseIdentity, undefined, 'svl-sports-system-2200');
-      expect(a.dbName).toBe('svl-sports-system-2200-test');
-      const b = resolveTestSession(layout, baseIdentity, 2, 'svl-sports-system-2200');
-      expect(b.dbName).toBe('svl-sports-system-2200-test-2');
+      const a = resolveTestSession(layout, baseIdentity, undefined, 'acme-shop-system-2200');
+      expect(a.dbName).toBe('acme-shop-system-2200-test');
+      const b = resolveTestSession(layout, baseIdentity, 2, 'acme-shop-system-2200');
+      expect(b.dbName).toBe('acme-shop-system-2200-test-2');
     });
   });
 
@@ -178,7 +178,11 @@ describe('dev-test-session', () => {
       // future isolation knob to edit THIS test — where a green run would then
       // mean "the list was updated", not "nothing was lost". The exact shape is
       // pinned once, in the DEV-2724 block below.
-      const base = { NUXT_PUBLIC_API_PROXY: 'false', NUXT_PUBLIC_SITE_URL: 'https://svl-test.localhost', PORT: '4501' };
+      const base = {
+        NUXT_PUBLIC_API_PROXY: 'false',
+        NUXT_PUBLIC_SITE_URL: 'https://acme-test.localhost',
+        PORT: '4501',
+      };
       expect(buildTestAppEnv(base)).toMatchObject({ ...base, NUXT_BUILD_DIR: TEST_NUXT_BUILD_DIR });
     });
 
@@ -388,17 +392,17 @@ describe('dev-test-session', () => {
 
   describe('unreachableStackError (DEV-3208)', () => {
     test('names the component, the URL, and the log that explains it', () => {
-      const err = unreachableStackError('API', 'https://api.svl-test.localhost/meta', '/p/.lt-dev/api.test.log');
+      const err = unreachableStackError('API', 'https://api.acme-test.localhost/meta', '/p/.lt-dev/api.test.log');
       expect(err).toBeInstanceOf(Error);
       expect(err.message).toContain('API');
-      expect(err.message).toContain('https://api.svl-test.localhost/meta');
+      expect(err.message).toContain('https://api.acme-test.localhost/meta');
       // The log is the only place the real cause (a crash on boot) is written —
       // an abort that withholds it just moves the guesswork one step later.
       expect(err.message).toContain('/p/.lt-dev/api.test.log');
     });
 
     test('works for a component with no log file', () => {
-      const err = unreachableStackError('App', 'https://svl-test.localhost', undefined);
+      const err = unreachableStackError('App', 'https://acme-test.localhost', undefined);
       expect(err.message).toContain('App');
       expect(err.message).not.toContain('undefined');
     });
@@ -490,7 +494,7 @@ describe('dev-test-session', () => {
       const testId = buildTestIdentity(baseIdentity);
       const reg = loadRegistry();
       reg.projects[testId.slug] = {
-        dbName: 'svl-test',
+        dbName: 'acme-test',
         internalPorts: { api: 4500, app: 4501 },
         path: projectRoot,
         subdomains: { api: testId.subdomains.api.hostname, app: testId.subdomains.app.hostname },
@@ -501,9 +505,9 @@ describe('dev-test-session', () => {
         projectRoot,
         {
           api: { env: { PORT: '4500' }, internalPort: 4500 },
-          app: { env: { APP_URL: 'https://svl-test.localhost' }, internalPort: 4501 },
+          app: { env: { APP_URL: 'https://acme-test.localhost' }, internalPort: 4501 },
         },
-        'svl-test',
+        'acme-test',
         '.env.test',
       );
       expect(existsSync(join(projectRoot, '.lt-dev', '.env.test'))).toBe(true);
@@ -535,10 +539,10 @@ describe('dev-test-session', () => {
       saveSession(projectRoot, { pids: { api: 4_000_030 }, startedAt: '2026-06-05T00:00:00Z' });
       const reg = loadRegistry();
       reg.projects[baseIdentity.slug] = {
-        dbName: 'svl-local',
+        dbName: 'acme-local',
         internalPorts: { api: 4000, app: 4001 },
         path: projectRoot,
-        subdomains: { api: 'api.svl.localhost', app: 'svl.localhost' },
+        subdomains: { api: 'api.acme.localhost', app: 'acme.localhost' },
       };
       saveRegistry(reg);
 
@@ -547,10 +551,10 @@ describe('dev-test-session', () => {
       // Dev side completely untouched.
       const after = loadRegistry();
       expect(after.projects[baseIdentity.slug]).toBeDefined();
-      expect(after.projects[baseIdentity.slug].dbName).toBe('svl-local');
+      expect(after.projects[baseIdentity.slug].dbName).toBe('acme-local');
     });
 
-    // DEV-4180 (GEQUMA, `lt dev test --shard 2`): every shard's bring-up starts with a silent
+    // DEV-4180 (a customer project, `lt dev test --shard 2`): every shard's bring-up starts with a silent
     // teardown of its own stack, and that teardown removed the shared `.nuxt-test` / `.output-test`.
     // Shard 2 thereby deleted the build shard 1 had just produced and was serving, found no entry,
     // and fell back to `nuxt dev` on the same build dir: 22 specs failed for unrelated reasons.

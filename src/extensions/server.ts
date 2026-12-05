@@ -2575,7 +2575,7 @@ export class Server {
         //   nest-server-ci                  → ${projectDir}-ci  (legacy)
         // The optional `(?:starter-)?` non-capturing group is what fixes
         // the previously-broken case where dbName: 'nest-server-starter-local'
-        // turned into 'svl-sports-system-starter-local' (-starter- stayed).
+        // turned into 'acme-shop-system-starter-local' (-starter- stayed).
         if (text.includes('nest-server-')) {
           literal.setLiteralValue(renameStarterDbName(text, projectDir));
         }

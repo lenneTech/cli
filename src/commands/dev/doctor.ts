@@ -321,7 +321,7 @@ const DoctorCommand: GluegunCommand = {
         line(
           'WARN',
           colors.yellow,
-          `  ${gs.file}: widen isAllowedDb → /^<base>-(?:[a-z0-9-]+-)?test(?:-\\d+)?$/  (svl is the reference)`,
+          `  ${gs.file}: widen isAllowedDb → /^<base>-(?:[a-z0-9-]+-)?test(?:-\\d+)?$/  (covers ticket and shard test DBs)`,
         );
       } else if (gs.file && gs.hasDbReset) {
         line('OK', colors.green, 'global-setup allow-list is ticket + shard safe');
