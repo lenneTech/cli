@@ -56,6 +56,7 @@ import {
   TestSessionLogger,
   unreachableStackError,
 } from '../src/lib/dev-test-session';
+import { isAlive, spawnOrphanedGroup } from './support/orphaned-group';
 
 const silentLog: TestSessionLogger = {
   dim: (s) => s,
@@ -526,6 +527,33 @@ describe('dev-test-session', () => {
       expect(loadRegistry().projects[testId.slug]).toBeUndefined();
       expect(existsSync(join(projectRoot, '.lt-dev', '.env.test'))).toBe(false);
     });
+
+    // DEV-3153: the recorded pid was the `pnpm dev` wrapper of the App fallback. It
+    // exited, its `nuxt dev` kept the port, and the teardown reported
+    // "app (pid …, already dead)" and moved on. Every following run then failed
+    // with "port 4501 already in use" or ran against the stale server.
+    (process.platform === 'win32' ? test.skip : test)(
+      'stops what an exited wrapper left running instead of calling it already dead',
+      async () => {
+        const group = await spawnOrphanedGroup();
+        try {
+          saveSession(
+            projectRoot,
+            { pids: { app: group.leaderPid }, startedAt: '2026-12-09T00:00:00Z' },
+            TEST_SESSION_FILE,
+          );
+
+          const result = await tearDownTestSession(layout, baseIdentity, silentLog, { silent: true });
+
+          expect(isAlive(group.childPid)).toBe(false);
+          expect(result.stopped).toContain(
+            `app (pid ${group.leaderPid}, had exited; stopped the processes it left running)`,
+          );
+        } finally {
+          group.cleanup();
+        }
+      },
+    );
 
     test('second call is a clean no-op (idempotent)', async () => {
       saveSession(projectRoot, { pids: { api: 4_000_020 }, startedAt: '2026-06-05T00:00:00Z' }, TEST_SESSION_FILE);

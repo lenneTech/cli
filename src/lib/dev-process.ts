@@ -92,6 +92,8 @@ export interface SpawnOptions {
 export interface TerminateOptions {
   /** Default: `isPidAlive`. */
   isAlive?: (pid: number) => boolean;
+  /** Default: a signal-0 probe of the process group (POSIX only). Injected in tests. */
+  isGroupAlive?: (pgid: number) => boolean;
   /** Default: `process.platform`. */
   platform?: NodeJS.Platform;
   /** Default: spawn the command. Injected in tests. */
@@ -235,6 +237,29 @@ export function isPortBound(port: number, timeoutMs = 700): Promise<boolean> {
     socket.once('error', () => done(false));
     socket.connect(port, '127.0.0.1');
   });
+}
+
+/**
+ * Whether anything started under `pid` still runs: the pid itself or, on POSIX,
+ * any member of the process group it leads.
+ *
+ * The pid `lt dev` records for a component is the head of a tree (`pnpm dev` →
+ * `nuxt dev` → its worker). The head can exit while the rest keeps running and
+ * holding the port, so "the recorded pid is dead" does not mean "the component
+ * is gone" (DEV-3153). A group exists for as long as one member runs, and its id
+ * is not handed to a new process meanwhile, so asking the group is safe even
+ * after the leader's pid is free.
+ *
+ * Windows has no such groups; the pid alone decides there. A pid
+ * `planTermination` refuses is never probed as a group: `-1` would address every
+ * process of the user.
+ */
+export function isProcessTreeAlive(pid: number, options: TerminateOptions = {}): boolean {
+  const isAlive = options.isAlive ?? isPidAlive;
+  const plan = planTermination(pid, options.platform);
+  if (plan.kind !== 'group') return isAlive(pid);
+  const isGroupAlive = options.isGroupAlive ?? groupAlive;
+  return isAlive(plan.target) || isGroupAlive(plan.target);
 }
 
 /**
@@ -455,7 +480,11 @@ export function spawnDetached(
  *
  * Polls every 150ms so a process that exits cleanly returns near-instantly
  * (only a hung process waits the full `graceMs`). Returns true if the process
- * is gone by the end, false if it somehow survived even SIGKILL.
+ * tree is gone by the end, false if something survived even SIGKILL.
+ *
+ * "Gone" means the whole tree (`isProcessTreeAlive`), not only `pid`: a leader
+ * that already exited can leave members of its group holding the port, and
+ * those are stopped and waited for like a live leader (DEV-3153).
  */
 export async function terminateProcessGroup(
   pid: number,
@@ -464,8 +493,8 @@ export async function terminateProcessGroup(
 ): Promise<boolean> {
   const plan = planTermination(pid, options.platform);
   if (plan.kind === 'refuse') return false;
-  const isAlive = options.isAlive ?? isPidAlive;
-  if (!isAlive(plan.target)) return true;
+  const running = () => isProcessTreeAlive(plan.target, options);
+  if (!running()) return true;
 
   // Phase 1 — graceful: SIGTERM the group (single-PID fallback inside).
   // On Windows there is no such thing: `killProcessGroup` is already `/T /F`
@@ -474,12 +503,12 @@ export async function terminateProcessGroup(
   killProcessGroup(plan.target, options);
   const deadline = Date.now() + Math.max(0, graceMs);
   while (Date.now() < deadline) {
-    if (!isAlive(plan.target)) return true;
+    if (!running()) return true;
     await delay(150);
   }
 
   // Phase 2 — forced: SIGKILL the group, then the single PID.
-  if (!isAlive(plan.target)) return true;
+  if (!running()) return true;
   if (plan.kind === 'taskkill') {
     // Nothing harder exists; a second `/T /F` is the only escalation there is.
     killWindowsTree(plan.target, options);
@@ -487,7 +516,7 @@ export async function terminateProcessGroup(
     signalGroup(plan.target, 'SIGKILL', options);
   }
   await delay(150);
-  return !isAlive(plan.target);
+  return !running();
 }
 
 /**
@@ -596,6 +625,19 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
+ * Signal-0 probe of the group `target` leads: true while any member exists.
+ * Delivers nothing. EPERM still means the group exists, just not ours to signal.
+ */
+function groupAlive(target: SignalTarget): boolean {
+  try {
+    sendToGroup(target, 0, (pid, signal) => process.kill(pid, signal));
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+/**
  * Windows has no process groups in this sense, and **no gentle step.**
  *
  * `taskkill /PID <pid> /T` without `/F` was measured on a Windows laptop (a node
@@ -669,14 +711,27 @@ async function portOwners(
 }
 
 /**
- * The one place in `src/` that signals a negative pid. It accepts only a
- * `SignalTarget`, i.e. a pid `planTermination` has cleared — never a raw number.
- * Returns true when either the group or the single pid took the signal.
+ * The one place in `src/` that addresses a process GROUP, i.e. sends to a negative
+ * pid. It accepts only a `SignalTarget`, a pid `planTermination` has cleared, never
+ * a raw number: `-1` would address every process of the user. Signal 0 delivers
+ * nothing and only asks whether the group exists (`groupAlive`).
+ */
+function sendToGroup<S extends 0 | NodeJS.Signals>(
+  target: SignalTarget,
+  signal: S,
+  send: (pid: number, signal: S) => void,
+): void {
+  send(-target, signal);
+}
+
+/**
+ * Signal the group `target` leads (through `sendToGroup`), or the single pid when
+ * there is no such group. Returns true when either took the signal.
  */
 function signalGroup(target: SignalTarget, signal: NodeJS.Signals, options: TerminateOptions): boolean {
   const send = options.signal ?? ((pid: number, sig: NodeJS.Signals) => process.kill(pid, sig));
   try {
-    send(-target, signal);
+    sendToGroup(target, signal, send);
     return true;
   } catch {
     // Not a group leader, or the group is gone: fall back to the pid itself.

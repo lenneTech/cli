@@ -16,6 +16,7 @@ import {
 import * as devProcessModule from '../src/lib/dev-process';
 import * as devStateModule from '../src/lib/dev-state';
 import * as platformModule from '../src/lib/platform';
+import { OrphanedGroup, spawnOrphanedGroup } from './support/orphaned-group';
 
 describe('rotateLogFile', () => {
   let dir: string;
@@ -258,6 +259,82 @@ describe('terminateProcessGroup', () => {
     const gone = await terminateProcessGroup(pid, 400);
     expect(gone).toBe(true);
     expect(isAlive(pid)).toBe(false);
+  });
+
+  // DEV-3153: the recorded pid is a wrapper (`pnpm dev`); it can exit while what
+  // it started keeps the port. Asking only the recorded pid called that
+  // "already gone" and left the port taken for every following run.
+  describe('a group whose leader already exited (DEV-3153)', () => {
+    const itPosix = process.platform === 'win32' ? it.skip : it;
+    const groups: OrphanedGroup[] = [];
+
+    afterEach(() => {
+      for (const group of groups.splice(0)) group.cleanup();
+    });
+
+    itPosix('stops the member that outlived its leader', async () => {
+      const group = await spawnOrphanedGroup();
+      groups.push(group);
+      expect(isAlive(group.leaderPid)).toBe(false);
+      expect(isAlive(group.childPid)).toBe(true);
+
+      await expect(terminateProcessGroup(group.leaderPid, 3000)).resolves.toBe(true);
+      expect(isAlive(group.childPid)).toBe(false);
+    });
+
+    itPosix('escalates to SIGKILL when that member ignores SIGTERM', async () => {
+      const group = await spawnOrphanedGroup("process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)");
+      groups.push(group);
+
+      await expect(terminateProcessGroup(group.leaderPid, 400)).resolves.toBe(true);
+      expect(isAlive(group.childPid)).toBe(false);
+    });
+  });
+});
+
+describe('isProcessTreeAlive', () => {
+  const { isProcessTreeAlive } = devProcessModule;
+
+  /** Answers fixed liveness and records every group the code asks about. */
+  const probe = (leader: boolean, group: boolean, platform: NodeJS.Platform = 'linux') => {
+    const groupsAsked: number[] = [];
+    return {
+      groupsAsked,
+      options: {
+        isAlive: () => leader,
+        isGroupAlive: (pgid: number) => {
+          groupsAsked.push(pgid);
+          return group;
+        },
+        platform,
+      },
+    };
+  };
+
+  it('is alive while the recorded pid runs', () => {
+    expect(isProcessTreeAlive(4242, probe(true, false).options)).toBe(true);
+  });
+
+  it('is alive when only the group of an exited leader is left (POSIX)', () => {
+    const p = probe(false, true);
+    expect(isProcessTreeAlive(4242, p.options)).toBe(true);
+    expect(p.groupsAsked).toEqual([4242]);
+  });
+
+  it('is gone when neither the pid nor its group exists', () => {
+    expect(isProcessTreeAlive(4242, probe(false, false).options)).toBe(false);
+  });
+
+  it('on Windows the pid alone decides: there are no such groups to ask', () => {
+    const p = probe(false, true, 'win32');
+    expect(isProcessTreeAlive(4242, p.options)).toBe(false);
+    expect(p.groupsAsked).toEqual([]);
+  });
+
+  it('never probes a refused pid as a group: -1 addresses every process of the user', () => {
+    const p = probe(false, true);
+    expect(isProcessTreeAlive(1, p.options)).toBe(false);
+    expect(p.groupsAsked).toEqual([]);
   });
 });
 
@@ -679,13 +756,15 @@ describe('killProcessGroup / terminateProcessGroup — every signal injected, no
   const { killProcessGroup, terminateProcessGroup: terminate } = devProcessModule;
 
   /** Records instead of acting. Nothing here may reach `process.kill` or `taskkill`. */
-  const fake = (aliveChecks: boolean[] = []) => {
+  const fake = (aliveChecks: boolean[] = [], groupChecks: boolean[] = []) => {
     const signals: [number, string][] = [];
     const runs: { args: string[]; command: string }[] = [];
     let checks = 0;
+    let groupCheckCount = 0;
     return {
       options: (platform: NodeJS.Platform) => ({
         isAlive: () => aliveChecks[Math.min(checks++, aliveChecks.length - 1)] ?? false,
+        isGroupAlive: () => groupChecks[Math.min(groupCheckCount++, groupChecks.length - 1)] ?? false,
         platform,
         run: (command: string, args: string[]) => {
           runs.push({ args, command });
@@ -742,6 +821,28 @@ describe('killProcessGroup / terminateProcessGroup — every signal injected, no
       [-4242, 'SIGTERM'],
       [-4242, 'SIGKILL'],
     ]);
+  });
+
+  it('on POSIX, the group of an exited leader is still signalled, and waited for until it is empty', async () => {
+    // leader gone throughout; the group answers once, then is empty
+    const f = fake([false], [true, false]);
+    await expect(terminate(4242, 1000, f.options('linux'))).resolves.toBe(true);
+    expect(f.signals).toEqual([[-4242, 'SIGTERM']]);
+  });
+
+  it('on POSIX, a group that outlives SIGTERM without its leader still gets SIGKILL', async () => {
+    const f = fake([false], [true]);
+    await expect(terminate(4242, 200, f.options('linux'))).resolves.toBe(false);
+    expect(f.signals).toEqual([
+      [-4242, 'SIGTERM'],
+      [-4242, 'SIGKILL'],
+    ]);
+  });
+
+  it('on POSIX, nothing is sent when neither the leader nor its group is left', async () => {
+    const f = fake([false], [false]);
+    await expect(terminate(4242, 200, f.options('linux'))).resolves.toBe(true);
+    expect(f.signals).toEqual([]);
   });
 });
 

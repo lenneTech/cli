@@ -48,6 +48,7 @@ import { buildTestIdentity, DevIdentity } from './dev-identity';
 import { type PackageManagerCommand, pickPackageManager } from './dev-package-manager';
 import { addToGitignore, autoPatch } from './dev-patches';
 import {
+  isProcessTreeAlive,
   probePorts,
   runChildInherit,
   runChildToFile,
@@ -1086,16 +1087,21 @@ export async function tearDownTestSession(
   if (session) {
     for (const [name, pid] of Object.entries(session.pids) as [string, number | undefined][]) {
       if (!pid) continue;
-      if (!isPidAlive(pid)) {
+      if (!isProcessTreeAlive(pid)) {
         stopped.push(`${name} (pid ${pid}, already dead)`);
         continue;
       }
+      // The recorded pid can be gone while what it started still holds the port:
+      // the `pnpm dev` wrapper of the App fallback exits, its `nuxt dev` stays.
+      // Calling that "already dead" left the port taken for every following run
+      // (DEV-3153), so the group is stopped either way.
+      const note = isPidAlive(pid) ? '' : ', had exited; stopped the processes it left running';
       // SIGTERM → wait → SIGKILL. A compiled `node dist` API catches SIGTERM
       // for graceful shutdown and can hang on open Mongo connections, so a
       // single SIGTERM would leave it listening + holding the test DB. Escalate
       // to guarantee the residue-free teardown promise.
       const gone = await terminateProcessGroup(pid);
-      stopped.push(gone ? `${name} (pid ${pid})` : `${name} (pid ${pid}, SURVIVED SIGKILL!)`);
+      stopped.push(gone ? `${name} (pid ${pid}${note})` : `${name} (pid ${pid}, SURVIVED SIGKILL!)`);
     }
     clearSession(layout.root, names.sessionFile);
   }
