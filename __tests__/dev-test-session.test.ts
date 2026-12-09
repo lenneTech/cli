@@ -637,8 +637,10 @@ describe('dev-test-session', () => {
     test('bringUpTestSession follows the plan and aborts instead of starting `dev` (wiring)', () => {
       const source = readFileSync(join(__dirname, '..', 'src', 'lib', 'dev-test-session.ts'), 'utf8');
       expect(source).toMatch(/testAppStartPlan\(\{/);
-      // A late abort first records what the stack started, so the teardown finds it.
-      expect(source).toMatch(/plan === 'abort'[\s\S]{0,400}saveSession\([\s\S]{0,120}throw new Error/);
+      // A late abort leaves nothing unfound: the API is in the session file since its start,
+      // before the App build (DEV-3153). The behaviour is pinned in
+      // `dev-test-session-bringup.test.ts`; this keeps the order visible from the source.
+      expect(source).toMatch(/pids\.api = apiSpawn\.pid;[\s\S]{0,600}saveSession\([\s\S]*runScript\('build'\)/);
     });
 
     // Release review of 1.58.5: the abort came after the API start, the registry port and the

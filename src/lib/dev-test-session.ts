@@ -579,7 +579,15 @@ export async function bringUpTestSession(
       logFile: join(layout.root, '.lt-dev', names.apiLog),
       skipBuild,
     });
-    if (apiSpawn) pids.api = apiSpawn.pid;
+    if (apiSpawn) {
+      pids.api = apiSpawn.pid;
+      // Recorded the moment it runs (DEV-3153). The App build below takes minutes, and a
+      // Ctrl-C, a failed build or the late abort in that window ends the run through a
+      // teardown that finds the stack by this file alone. Written only after the App had
+      // started, the API outlived every such run, kept its port, and the next run failed
+      // with "test internal port … already in use".
+      saveSession(layout.root, { pids, startedAt: new Date().toISOString() }, names.sessionFile);
+    }
   }
 
   // --- App: BUILT (`nuxt build` → `node .output/server/index.mjs`) for speed +
@@ -619,9 +627,8 @@ export async function bringUpTestSession(
     const appEntry = findTestAppEntry(layout.appDir);
     const plan = testAppStartPlan({ appBuild, appEntry, skipBuild });
     if (plan === 'abort') {
-      // Checked at the start already; the entry vanished in between. Record what this stack
-      // started first, so the teardown that follows the error finds and stops it.
-      saveSession(layout.root, { pids, startedAt: new Date().toISOString() }, names.sessionFile);
+      // Checked at the start already; the entry vanished in between. The session file names
+      // the API since its start, so the teardown that follows the error finds and stops it.
       throw new Error(siblingBuildMissingMessage(shardIndex, layout.appDir));
     }
     let appSpawn: ReturnType<typeof spawnDetached>;
@@ -642,9 +649,9 @@ export async function bringUpTestSession(
     if (appSpawn) pids.app = appSpawn.pid;
   }
 
-  // Persist the session (PIDs are known now). The registry entry (ports) was
-  // already reserved BEFORE the build, above, to avoid a concurrent-allocation
-  // race between parallel ticket test runs.
+  // Persist the session with both PIDs (the API's alone was recorded at its start). The
+  // registry entry (ports) was already reserved BEFORE the build, above, to avoid a
+  // concurrent-allocation race between parallel ticket test runs.
   saveSession(layout.root, { pids, startedAt: new Date().toISOString() }, names.sessionFile);
 
   // ENV bridge for external tooling (kept separate from the dev `.env`).
