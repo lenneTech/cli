@@ -1,5 +1,5 @@
 import { spawn } from 'child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -289,6 +289,74 @@ describe('terminateProcessGroup', () => {
       await expect(terminateProcessGroup(group.leaderPid, 400)).resolves.toBe(true);
       expect(isAlive(group.childPid)).toBe(false);
     });
+  });
+});
+
+// DEV-3153: `lt dev test` frees a test port only from a process that runs inside the
+// project, so the working directory has to be read, and "cannot tell" must stay distinct.
+describe('processCwd', () => {
+  const { processCwd } = devProcessModule;
+  const noLsof = async (): Promise<null | string> => {
+    throw new Error('lsof must not run');
+  };
+
+  it('reads /proc/<pid>/cwd on Linux', async () => {
+    const asked: string[] = [];
+    const cwd = await processCwd(4242, {
+      capture: noLsof,
+      platform: 'linux',
+      readLink: (path) => {
+        asked.push(path);
+        return '/home/dev/acme/projects/app';
+      },
+    });
+    expect(cwd).toBe('/home/dev/acme/projects/app');
+    expect(asked).toEqual(['/proc/4242/cwd']);
+  });
+
+  it('falls back to lsof when /proc cannot be read, and takes its name line', async () => {
+    const calls: string[][] = [];
+    const cwd = await processCwd(4242, {
+      capture: async (command, args) => {
+        calls.push([command, ...args]);
+        return 'p4242\nfcwd\nn/home/dev/acme/projects/api\n';
+      },
+      platform: 'linux',
+      readLink: () => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      },
+    });
+    expect(cwd).toBe('/home/dev/acme/projects/api');
+    expect(calls).toEqual([['lsof', '-a', '-p', '4242', '-d', 'cwd', '-Fn']]);
+  });
+
+  it('asks lsof on macOS', async () => {
+    const cwd = await processCwd(4242, { capture: async () => 'p4242\nfcwd\nn/Users/dev/acme\n', platform: 'darwin' });
+    expect(cwd).toBe('/Users/dev/acme');
+  });
+
+  it('is undefined when nothing names it: no lsof, or no such process', async () => {
+    await expect(processCwd(4242, { capture: async () => null, platform: 'darwin' })).resolves.toBeUndefined();
+    await expect(processCwd(4242, { capture: async () => '', platform: 'darwin' })).resolves.toBeUndefined();
+  });
+
+  it('never looks on Windows, and never for an invalid pid', async () => {
+    const capture = vi.fn(async () => 'n/x');
+    await expect(processCwd(4242, { capture, platform: 'win32' })).resolves.toBeUndefined();
+    await expect(processCwd(0, { capture, platform: 'darwin' })).resolves.toBeUndefined();
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('names the directory a real process runs in', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lt-cwd-')));
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: dir, stdio: 'ignore' });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await expect(processCwd(child.pid as number)).resolves.toBe(dir);
+    } finally {
+      child.kill('SIGKILL');
+      rmSync(dir, { force: true, recursive: true });
+    }
   });
 });
 

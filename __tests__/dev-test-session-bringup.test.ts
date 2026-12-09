@@ -1,11 +1,14 @@
 /**
- * What `bringUpTestSession` leaves behind when a run ends early (DEV-3153).
+ * What `bringUpTestSession` leaves behind when a run ends early, and what it does about a
+ * port an earlier run left taken (DEV-3153).
  *
  * The App build after the API start takes minutes. A Ctrl-C, a failed build or a late
  * abort in that window ends the run through the teardown, and the teardown finds the
  * stack by its session file alone. The file used to be written only after the App had
  * started, so the API of every such run kept running, held its port, and the next run
- * failed with "test internal port 4500 already in use".
+ * failed with "test internal port 4500 already in use". A leftover like that, from a run
+ * before this fix or one killed outright, is stopped at the next start when it runs inside
+ * this project; anything else on the port is left alone and named.
  *
  * The process layer and the Caddy reload are mocked so the bring-up runs without a
  * build or a daemon. The API it "starts" is a real detached process, because the point
@@ -149,5 +152,119 @@ describe('bringUpTestSession — a run that ends during the App build (DEV-3153)
 
     await tearDownTestSession(layout, identity, silentLog, { shardIndex: 2, silent: true });
     expect(isAlive(apiPid)).toBe(false);
+  });
+});
+
+describe('bringUpTestSession — a test port an earlier run left taken (DEV-3153)', () => {
+  let root: string;
+  let layout: DevProjectLayout;
+  let identity: DevIdentity;
+  const started: number[] = [];
+
+  /** A real detached process standing in for what holds the port, started in `cwd`. */
+  const startHolder = (cwd: string) => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      cwd,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+    started.push(child.pid as number);
+    return child.pid as number;
+  };
+
+  /** The first probe (inside the registry lock) finds `pid` on the API port 4500; later ones find it free. */
+  const portHeldBy = (pid: number) =>
+    probePortsMock.mockResolvedValueOnce({
+      bound: new Set([4500]),
+      owners: new Map([[4500, { command: 'node', pid }]]),
+      ownersUnavailable: false,
+    });
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'lt-dev-test-reclaim-'));
+    layout = { apiDir: join(root, 'projects', 'api'), appDir: join(root, 'projects', 'app'), root, workspace: true };
+    mkdirSync(layout.apiDir!, { recursive: true });
+    mkdirSync(layout.appDir!, { recursive: true });
+    writeFileSync(join(layout.apiDir!, 'package.json'), JSON.stringify({ name: 'api', scripts: { build: 'tsc' } }));
+    writeFileSync(
+      join(layout.appDir!, 'package.json'),
+      JSON.stringify({ name: 'app', scripts: { build: 'nuxt build' } }),
+    );
+    identity = {
+      root,
+      slug: 'acme-reclaim',
+      subdomains: {
+        api: { hostname: 'api.acme-reclaim.localhost', isPrimaryApp: false, subdir: 'projects/api' },
+        app: { hostname: 'acme-reclaim.localhost', isPrimaryApp: true, subdir: 'projects/app' },
+      },
+    };
+    writeFileSync(process.env.LT_DEV_REGISTRY_PATH!, JSON.stringify({ projects: {}, version: 1 }));
+
+    probePortsMock.mockReset();
+    probePortsMock.mockResolvedValue({ bound: new Set(), owners: new Map(), ownersUnavailable: false });
+    reloadCaddyMock.mockReset();
+    reloadCaddyMock.mockResolvedValue({ exitCode: 0, ok: true, stderr: '', stdout: '' });
+    // The bring-up is followed only up to the App build; what matters happened before it.
+    runChildInheritMock.mockReset();
+    runChildInheritMock.mockImplementation(async (_bin, _args, opts) => {
+      if (opts.cwd === layout.appDir) throw new Error('stop after the API start');
+      return 0;
+    });
+    spawnDetachedMock.mockReset();
+    spawnDetachedMock.mockImplementation(() => ({ pid: startHolder(root), rotated: { rotated: false } }));
+  });
+
+  afterEach(() => {
+    for (const pid of started.splice(0)) {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+    rmSync(root, { force: true, recursive: true });
+  });
+
+  itPosix('stops a leftover that runs in this project and starts the stack', async () => {
+    const leftover = startHolder(layout.appDir!);
+    portHeldBy(leftover);
+    const warnings: string[] = [];
+
+    await expect(bringUpTestSession(layout, identity, { ...silentLog, warn: (m) => warnings.push(m) })).rejects.toThrow(
+      'stop after the API start',
+    );
+
+    expect(isAlive(leftover)).toBe(false);
+    expect(spawnDetachedMock).toHaveBeenCalled();
+    expect(warnings.join('\n')).toMatch(new RegExp(`port 4500 was still held by node \\(pid ${leftover}\\)`));
+  });
+
+  itPosix('leaves a process that runs elsewhere alone and refuses, naming it', async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), 'lt-dev-test-foreign-'));
+    try {
+      const foreign = startHolder(elsewhere);
+      portHeldBy(foreign);
+
+      await expect(bringUpTestSession(layout, identity, silentLog)).rejects.toThrow(
+        new RegExp(
+          `test internal port 4500 already in use by node \\(pid ${foreign}\\), which runs outside this project`,
+        ),
+      );
+
+      expect(isAlive(foreign)).toBe(true);
+      expect(spawnDetachedMock).not.toHaveBeenCalled();
+    } finally {
+      rmSync(elsewhere, { force: true, recursive: true });
+    }
+  });
+
+  it('refuses when the owner cannot be named, as before', async () => {
+    probePortsMock.mockResolvedValueOnce({ bound: new Set([4500]), owners: new Map(), ownersUnavailable: true });
+
+    await expect(bringUpTestSession(layout, identity, silentLog)).rejects.toThrow(
+      'test internal port 4500 already in use by an unidentified process.',
+    );
+    expect(spawnDetachedMock).not.toHaveBeenCalled();
   });
 });

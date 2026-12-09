@@ -41,6 +41,7 @@ import {
   isStackServing,
   lddMissingLibraries,
   missingChromiumLibraries,
+  planTestPortClaim,
   playwrightHostDepsCommand,
   playwrightHostDepsMissing,
   playwrightInstallLocations,
@@ -655,6 +656,69 @@ describe('dev-test-session', () => {
 
       expect(loadRegistry()).toEqual(registryBefore);
       expect(existsSync(join(projectRoot, '.lt-dev', 'state.test.2.json'))).toBe(false);
+    });
+  });
+
+  // DEV-3153: allocation skips only the ports the registry names, so a process an earlier
+  // run left behind sits on exactly the port this run allocates again. The working
+  // directory is the one fact that ties such a listener to this checkout.
+  describe('planTestPortClaim (DEV-3153)', () => {
+    const owner = { command: 'node', pid: 4242 };
+    const base = { owner, platform: 'darwin' as NodeJS.Platform, port: 4500, projectRoots: ['/work/acme'] };
+
+    test('a leftover running inside the project is reclaimed', () => {
+      expect(planTestPortClaim({ ...base, cwd: '/work/acme/projects/app' })).toEqual({
+        command: 'node',
+        cwd: '/work/acme/projects/app',
+        kind: 'reclaim',
+        pid: 4242,
+        port: 4500,
+      });
+    });
+
+    test('any spelling of the project root counts (macOS reports /private/var for /var)', () => {
+      const claim = planTestPortClaim({
+        ...base,
+        cwd: '/private/var/t/acme/projects/api',
+        projectRoots: ['/var/t/acme', '/private/var/t/acme'],
+      });
+      expect(claim.kind).toBe('reclaim');
+    });
+
+    test('a sibling checkout of the same project is not inside it', () => {
+      expect(planTestPortClaim({ ...base, cwd: '/work/acme-2314/projects/app' })).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), which runs outside this project ' +
+          '(/work/acme-2314/projects/app) and was left running.',
+      });
+    });
+
+    test('a working directory that could not be read is never a match', () => {
+      expect(planTestPortClaim({ ...base, cwd: undefined })).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), whose working directory could not be read, ' +
+          'so it was left running.',
+      });
+    });
+
+    test('an owner the platform could not name is refused as before', () => {
+      expect(planTestPortClaim({ ...base, cwd: undefined, owner: undefined })).toEqual({
+        kind: 'refuse',
+        message: 'test internal port 4500 already in use by an unidentified process.',
+      });
+    });
+
+    test('Windows keeps the plain refusal, even for a process inside the project', () => {
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: 'C:\\work\\acme\\projects\\app',
+          platform: 'win32',
+          projectRoots: ['C:\\work\\acme'],
+        }),
+      ).toEqual({ kind: 'refuse', message: 'test internal port 4500 already in use by node (pid 4242).' });
     });
   });
 

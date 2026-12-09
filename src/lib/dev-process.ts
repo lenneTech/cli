@@ -9,7 +9,7 @@
  *   answers on every platform) and — where the platform can say — who holds it.
  */
 import { ChildProcess, spawn } from 'child_process';
-import { closeSync, mkdirSync, openSync, renameSync, statSync, unlinkSync } from 'fs';
+import { closeSync, mkdirSync, openSync, readlinkSync, renameSync, statSync, unlinkSync } from 'fs';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { Socket } from 'net';
@@ -60,6 +60,16 @@ export interface PortProbeOptions {
   capture?: CaptureStdout;
   /** Default: `process.platform`. */
   platform?: NodeJS.Platform;
+}
+
+/** Injection points for `processCwd`, so every branch is assertable from any host. */
+export interface ProcessCwdOptions {
+  /** Default: spawn the command and collect stdout. */
+  capture?: CaptureStdout;
+  /** Default: `process.platform`. */
+  platform?: NodeJS.Platform;
+  /** Default: `fs.readlinkSync`. */
+  readLink?: (path: string) => string;
 }
 
 export interface RotateResult {
@@ -324,6 +334,30 @@ export async function probePorts(ports: number[], options: PortProbeOptions = {}
 
   const owners = await portOwners([...bound], options);
   return { bound, owners: owners ?? new Map(), ownersUnavailable: owners === null };
+}
+
+/**
+ * The working directory of a running process, or `undefined` when it cannot be read:
+ * the process is gone, belongs to another user, or the platform offers no way.
+ *
+ * Linux reads `/proc/<pid>/cwd`; macOS, and a Linux without a readable procfs, ask
+ * `lsof -a -p <pid> -d cwd -Fn`, whose name line starts with `n`. Windows is never
+ * asked. Callers treat `undefined` as "leave it alone": it is the one answer that
+ * cannot be mistaken for a match (DEV-3153).
+ */
+export async function processCwd(pid: number, options: ProcessCwdOptions = {}): Promise<string | undefined> {
+  const platform = options.platform ?? process.platform;
+  if (!isValidPid(pid) || isWindows(platform)) return undefined;
+  if (platform === 'linux') {
+    try {
+      return (options.readLink ?? readlinkSync)(`/proc/${pid}/cwd`);
+    } catch {
+      // No procfs, or not ours to read: lsof below may still answer.
+    }
+  }
+  const out = await (options.capture ?? captureStdout)('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']);
+  const name = out?.split('\n').find((line) => line.startsWith('n'));
+  return name ? name.slice(1) : undefined;
 }
 
 /**

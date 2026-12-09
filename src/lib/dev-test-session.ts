@@ -29,7 +29,7 @@
  * session file, registry entry), so a stale session is always safely reclaimed.
  */
 
-import { existsSync, readdirSync, rmSync } from 'fs';
+import { existsSync, readdirSync, realpathSync, rmSync } from 'fs';
 import { cpus, totalmem } from 'os';
 import { join } from 'path';
 
@@ -50,6 +50,7 @@ import { addToGitignore, autoPatch } from './dev-patches';
 import {
   isProcessTreeAlive,
   probePorts,
+  processCwd,
   runChildInherit,
   runChildToFile,
   spawnDetached,
@@ -60,7 +61,8 @@ import { deriveDbName, deriveTestDbName, DevProjectLayout } from './dev-project'
 import { describeSqlFailure, ensureSqlDatabase, planStackDatabases, sqlDriverLabel } from './dev-sql';
 import { mainCheckoutApiDir } from './dev-ticket';
 import { detectFrontendKind } from './frontend-kind';
-import { spawnCmdSync } from './platform';
+import { isWindows, spawnCmdSync } from './platform';
+import { isPathInside } from './safe-paths';
 
 /** Per-bring-up options. `shardIndex` selects an isolated shard stack; `skipBuild` reuses an existing build. */
 export interface BringUpOptions {
@@ -104,6 +106,10 @@ import {
   TEST_SESSION_FILE,
   withRegistryLock,
 } from './dev-state';
+
+/** What `bringUpTestSession` does about a test port that something already listens on. */
+export type TestPortClaim =
+  { command: string; cwd: string; kind: 'reclaim'; pid: number; port: number } | { kind: 'refuse'; message: string };
 
 /** Result of a successful bring-up. */
 export interface TestSessionContext {
@@ -476,9 +482,10 @@ export async function bringUpTestSession(
   // cross-process lock — so two parallel `lt dev test` runs (different ticket
   // worktrees) can never read the registry, pick the same free ports, and both
   // try to bind them during the long build window (the port-allocation race).
-  // The lock is held ONLY for this fast section; the build below runs unlocked +
-  // fully in parallel. Allocation avoids every other registry entry (dev session
-  // + sibling shards) plus anything currently listening.
+  // The lock is held ONLY for this section, which is fast unless a leftover has to
+  // be stopped first (bounded at about 4 s); the build below runs unlocked + fully
+  // in parallel. Allocation avoids every other registry entry (dev session +
+  // sibling shards); a port that something listens on anyway is probed below.
   let apiPort: number | undefined;
   let appPort: number | undefined;
   await withRegistryLock(async () => {
@@ -488,16 +495,12 @@ export async function bringUpTestSession(
     if (apiPort) taken.add(apiPort);
     appPort = layout.appDir ? allocateInternalPort(TEST_PORT_BASE, taken) : undefined;
 
+    // A port something already listens on is either a leftover of an earlier run of this
+    // project, which is stopped, or a refusal naming its owner (DEV-3153).
     const portsToCheck = [apiPort, appPort].filter((p): p is number => typeof p === 'number');
     const probe = await probePorts(portsToCheck);
-    for (const p of portsToCheck) {
-      if (!probe.bound.has(p)) continue;
-      const owner = probe.owners.get(p);
-      throw new Error(
-        owner
-          ? `test internal port ${p} already in use by ${owner.command} (pid ${owner.pid}).`
-          : `test internal port ${p} already in use by an unidentified process.`,
-      );
+    for (const port of portsToCheck) {
+      if (probe.bound.has(port)) await reclaimTestPort(port, probe.owners.get(port), layout.root, log);
     }
 
     // Reserve immediately (still under the lock) so a concurrent run sees these
@@ -851,6 +854,40 @@ export function migrationFailedError(dbName: string, exitCode: null | number): E
     `migrate:up failed (exit ${String(exitCode)}) against the test DB "${dbName}" — test API not started, ` +
       'because a suite on an un-migrated DB tests a state no environment has. The migration output is above.',
   );
+}
+
+/**
+ * Decide what to do about a test port that a process already listens on (DEV-3153).
+ *
+ * Allocation skips only the ports the registry names, so a process that an earlier run of
+ * this stack left behind (the teardown dropped the registry entry, the process stayed) holds
+ * exactly the port this run allocates again. Such a leftover is reclaimed, but only when its
+ * working directory lies inside this project: that ties the listener to this checkout, not
+ * to a parallel checkout of the same project or to anything else on the machine. Everything
+ * else is refused with the owner named, as before: an owner the platform could not name, a
+ * working directory that could not be read, and any owner on Windows, which reads none.
+ * @param input.projectRoots - The project root as given and as resolved: macOS reports
+ *   `/private/var/…` for a root under `/var/…`
+ */
+export function planTestPortClaim(input: {
+  cwd: string | undefined;
+  owner: undefined | { command: string; pid: number };
+  platform?: NodeJS.Platform;
+  port: number;
+  projectRoots: string[];
+}): TestPortClaim {
+  const { cwd, owner, port, projectRoots } = input;
+  if (!owner)
+    return { kind: 'refuse', message: `test internal port ${port} already in use by an unidentified process.` };
+  const held = `test internal port ${port} already in use by ${owner.command} (pid ${owner.pid})`;
+  if (isWindows(input.platform)) return { kind: 'refuse', message: `${held}.` };
+  if (cwd === undefined) {
+    return { kind: 'refuse', message: `${held}, whose working directory could not be read, so it was left running.` };
+  }
+  if (!projectRoots.some((root) => isPathInside(root, cwd))) {
+    return { kind: 'refuse', message: `${held}, which runs outside this project (${cwd}) and was left running.` };
+  }
+  return { command: owner.command, cwd, kind: 'reclaim', pid: owner.pid, port };
 }
 
 /** Build the dedicated test identity + test DB name for a project. */
@@ -1227,6 +1264,37 @@ function findTestAppEntry(appDir: string): string | undefined {
   return testAppEntryCandidates()
     .map((rel) => join(appDir, rel))
     .find((p) => existsSync(p));
+}
+
+/**
+ * Free a test port for this stack when a leftover of an earlier run of this project holds
+ * it, otherwise throw (see {@link planTestPortClaim}). Runs inside the registry lock, so no
+ * parallel run allocates the port meanwhile; the stop is bounded (SIGTERM, 4 s, SIGKILL).
+ * A port still taken afterwards is an error, never a retry.
+ */
+async function reclaimTestPort(
+  port: number,
+  owner: undefined | { command: string; pid: number },
+  projectRoot: string,
+  log: TestSessionLogger,
+): Promise<void> {
+  let resolvedRoot = projectRoot;
+  try {
+    resolvedRoot = realpathSync(projectRoot);
+  } catch {
+    // Keep the root as given; the comparison then simply has one spelling less.
+  }
+  const cwd = owner ? await processCwd(owner.pid) : undefined;
+  const claim = planTestPortClaim({ cwd, owner, port, projectRoots: [projectRoot, resolvedRoot] });
+  if (claim.kind === 'refuse') throw new Error(claim.message);
+  log.warn(
+    `port ${port} was still held by ${claim.command} (pid ${claim.pid}) in ${claim.cwd}, ` +
+      'left over from an earlier run of this project; stopping it.',
+  );
+  const gone = await terminateProcessGroup(claim.pid);
+  if (!gone || (await probePorts([port])).bound.has(port)) {
+    throw new Error(`test internal port ${port} is still in use after stopping ${claim.command} (pid ${claim.pid}).`);
+  }
 }
 
 /** Run the API's `seed:test` against the test DB (see `applyTestSeed`); throws when it fails. */
