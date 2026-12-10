@@ -28,6 +28,7 @@ const { REGISTRY_TMP } = await vi.hoisted(async () => {
 import { writeEnvBridge } from '../src/lib/dev-env-bridge';
 import { buildTestIdentity, DevIdentity } from '../src/lib/dev-identity';
 import { pickPackageManager } from '../src/lib/dev-package-manager';
+import type { ProcessOrigin } from '../src/lib/dev-process';
 import { DevProjectLayout } from '../src/lib/dev-project';
 import { loadRegistry, saveRegistry, saveSession, TEST_SESSION_FILE } from '../src/lib/dev-state';
 import {
@@ -664,7 +665,25 @@ describe('dev-test-session', () => {
   // directory is the one fact that ties such a listener to this checkout.
   describe('planTestPortClaim (DEV-3153)', () => {
     const owner = { command: 'node', pid: 4242 };
-    const base = { owner, platform: 'darwin' as NodeJS.Platform, port: 4500, projectRoots: ['/work/acme'] };
+    // The `pnpm` wrapper that led the group has exited: the ticket's leftover.
+    const leaderGone: ProcessOrigin = { leader: 'gone', pgid: 4200 };
+    const base = {
+      origin: leaderGone,
+      owner,
+      platform: 'darwin' as NodeJS.Platform,
+      port: 4500,
+      projectRoots: ['/work/acme'],
+    };
+    const running = (fields: Partial<Extract<ProcessOrigin, { leader: 'running' }>>): ProcessOrigin => ({
+      adopted: true,
+      leader: 'running',
+      leaderCommand: 'node',
+      leaderCwd: '/work/acme/projects/api',
+      parentCommand: 'launchd',
+      parentPid: 1,
+      pgid: 4242,
+      ...fields,
+    });
 
     test('a leftover running inside the project is reclaimed', () => {
       expect(planTestPortClaim({ ...base, cwd: '/work/acme/projects/app' })).toEqual({
@@ -699,6 +718,57 @@ describe('dev-test-session', () => {
         kind: 'refuse',
         message:
           'test internal port 4500 already in use by node (pid 4242), whose working directory could not be read, ' +
+          'so it was left running.',
+      });
+    });
+
+    test('a leftover whose run ended and whose leader init adopted is reclaimed', () => {
+      const claim = planTestPortClaim({ ...base, cwd: '/work/acme/projects/api', origin: running({}) });
+      expect(claim.kind).toBe('reclaim');
+    });
+
+    // A server started by hand in the project (a terminal, an editor, an agent's shell), or the
+    // stack of a `lt dev test` that still runs: its working directory is in the project too.
+    test('a process whose starter still runs is no leftover, even inside the project', () => {
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: '/work/acme/projects/api',
+          origin: running({ adopted: false, parentCommand: 'zsh', parentPid: 777 }),
+        }),
+      ).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), whose starter zsh (pid 777) still runs, ' +
+          'so it is no leftover and was left running.',
+      });
+    });
+
+    // An app launched from the Dock is adopted by init at birth and leads the group of every
+    // process it spawns, a debug session in the project included. Its leader runs elsewhere.
+    test('a process in the group of an app that runs outside the project is refused', () => {
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: '/work/acme/projects/api',
+          origin: running({ leaderCommand: 'Code Helper', leaderCwd: '/', pgid: 900 }),
+        }),
+      ).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), whose process group belongs to ' +
+          'Code Helper (pid 900) outside this project (/), so it was left running.',
+      });
+      expect(
+        planTestPortClaim({ ...base, cwd: '/work/acme/projects/api', origin: running({ leaderCwd: undefined }) }).kind,
+      ).toBe('refuse');
+    });
+
+    test('a process group that could not be read is never a match', () => {
+      expect(planTestPortClaim({ ...base, cwd: '/work/acme/projects/app', origin: undefined })).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), whose process group could not be read, ' +
           'so it was left running.',
       });
     });

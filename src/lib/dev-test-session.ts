@@ -51,6 +51,8 @@ import {
   isProcessTreeAlive,
   probePorts,
   processCwd,
+  processOrigin,
+  type ProcessOrigin,
   runChildInherit,
   runChildToFile,
   spawnDetached,
@@ -861,22 +863,31 @@ export function migrationFailedError(dbName: string, exitCode: null | number): E
  *
  * Allocation skips only the ports the registry names, so a process that an earlier run of
  * this stack left behind (the teardown dropped the registry entry, the process stayed) holds
- * exactly the port this run allocates again. Such a leftover is reclaimed, but only when its
- * working directory lies inside this project: that ties the listener to this checkout, not
- * to a parallel checkout of the same project or to anything else on the machine. Everything
- * else is refused with the owner named, as before: an owner the platform could not name, a
- * working directory that could not be read, and any owner on Windows, which reads none.
+ * exactly the port this run allocates again. Such a leftover is reclaimed, but only when both
+ * hold:
+ * - its working directory lies inside this project. That ties the listener to this checkout,
+ *   not to a parallel checkout of the same project or to anything else on the machine.
+ * - it is orphaned (`processOrigin`): its process group's leader has exited, or was adopted
+ *   by init and runs inside this project too. A server someone started in the project by
+ *   hand (a terminal, an editor, an agent's shell) has a starter that still runs, and so has
+ *   a live `lt dev test` stack: neither is a leftover, whatever the registry says. A process
+ *   an app launched from the Dock spawned sits in that app's group, which init adopted at
+ *   birth: the app itself runs outside the project, and that refuses it.
+ * Everything else is refused with the owner named, as before: an owner the platform could not
+ * name, a working directory or origin that could not be read, and any owner on Windows, which
+ * reads neither.
  * @param input.projectRoots - The project root as given and as resolved: macOS reports
  *   `/private/var/…` for a root under `/var/…`
  */
 export function planTestPortClaim(input: {
   cwd: string | undefined;
+  origin: ProcessOrigin | undefined;
   owner: undefined | { command: string; pid: number };
   platform?: NodeJS.Platform;
   port: number;
   projectRoots: string[];
 }): TestPortClaim {
-  const { cwd, owner, port, projectRoots } = input;
+  const { cwd, origin, owner, port, projectRoots } = input;
   if (!owner)
     return { kind: 'refuse', message: `test internal port ${port} already in use by an unidentified process.` };
   const held = `test internal port ${port} already in use by ${owner.command} (pid ${owner.pid})`;
@@ -886,6 +897,26 @@ export function planTestPortClaim(input: {
   }
   if (!projectRoots.some((root) => isPathInside(root, cwd))) {
     return { kind: 'refuse', message: `${held}, which runs outside this project (${cwd}) and was left running.` };
+  }
+  if (origin === undefined) {
+    return { kind: 'refuse', message: `${held}, whose process group could not be read, so it was left running.` };
+  }
+  if (origin.leader === 'running') {
+    if (!origin.adopted) {
+      const starter = `${origin.parentCommand ?? 'process'} (pid ${origin.parentPid})`;
+      return {
+        kind: 'refuse',
+        message: `${held}, whose starter ${starter} still runs, so it is no leftover and was left running.`,
+      };
+    }
+    const leaderCwd = origin.leaderCwd;
+    if (leaderCwd === undefined || !projectRoots.some((root) => isPathInside(root, leaderCwd))) {
+      const leader = `${origin.leaderCommand ?? 'process'} (pid ${origin.pgid})`;
+      return {
+        kind: 'refuse',
+        message: `${held}, whose process group belongs to ${leader} outside this project (${leaderCwd ?? 'unknown directory'}), so it was left running.`,
+      };
+    }
   }
   return { command: owner.command, cwd, kind: 'reclaim', pid: owner.pid, port };
 }
@@ -1285,7 +1316,8 @@ async function reclaimTestPort(
     // Keep the root as given; the comparison then simply has one spelling less.
   }
   const cwd = owner ? await processCwd(owner.pid) : undefined;
-  const claim = planTestPortClaim({ cwd, owner, port, projectRoots: [projectRoot, resolvedRoot] });
+  const origin = owner ? await processOrigin(owner.pid) : undefined;
+  const claim = planTestPortClaim({ cwd, origin, owner, port, projectRoots: [projectRoot, resolvedRoot] });
   if (claim.kind === 'refuse') throw new Error(claim.message);
   log.warn(
     `port ${port} was still held by ${claim.command} (pid ${claim.pid}) in ${claim.cwd}, ` +

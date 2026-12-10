@@ -9,7 +9,7 @@
  *   answers on every platform) and — where the platform can say — who holds it.
  */
 import { ChildProcess, spawn } from 'child_process';
-import { closeSync, mkdirSync, openSync, readlinkSync, renameSync, statSync, unlinkSync } from 'fs';
+import { closeSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync } from 'fs';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { Socket } from 'net';
@@ -70,6 +70,36 @@ export interface ProcessCwdOptions {
   platform?: NodeJS.Platform;
   /** Default: `fs.readlinkSync`. */
   readLink?: (path: string) => string;
+}
+
+/**
+ * Who a process belongs to, read off its process group (see `processOrigin`).
+ *
+ * - `gone`: the group's leader has exited. Its members are orphans of a start that ended.
+ * - `running`: the leader still runs. `adopted` says whether the process that spawned it
+ *   has ended (its parent is now init, or the `systemd --user` subreaper on Linux);
+ *   otherwise `parentPid` names the starter that still runs. `leaderCwd` is where the
+ *   leader runs: an app launched from the Dock or Finder is adopted by birth and leads the
+ *   group of everything it spawns, but it does not run inside a project.
+ */
+export type ProcessOrigin =
+  | {
+      adopted: boolean;
+      leader: 'running';
+      leaderCommand?: string;
+      leaderCwd?: string;
+      parentCommand?: string;
+      parentPid: number;
+      pgid: number;
+    }
+  | { leader: 'gone'; pgid: number };
+
+/** Injection points for `processOrigin`, so every branch is assertable from any host. */
+export interface ProcessOriginOptions extends ProcessCwdOptions {
+  /** Default: `isPidAlive`. */
+  isAlive?: (pid: number) => boolean;
+  /** Default: `fs.readFileSync(path, 'utf8')`. */
+  readFile?: (path: string) => string;
 }
 
 export interface RotateResult {
@@ -358,6 +388,45 @@ export async function processCwd(pid: number, options: ProcessCwdOptions = {}): 
   const out = await (options.capture ?? captureStdout)('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']);
   const name = out?.split('\n').find((line) => line.startsWith('n'));
   return name ? name.slice(1) : undefined;
+}
+
+/**
+ * Who a process belongs to: its process group, whether the group's leader still runs,
+ * and if so who started that leader and where it runs. `undefined` when the platform
+ * cannot say (DEV-3153).
+ *
+ * `lt dev` spawns every server detached, so each leads its own group, runs in the
+ * project, and has the `lt` run as its parent. Once that run is over, the leader has
+ * either exited (a `pnpm` wrapper) or been adopted by init. A server started by hand (a
+ * terminal, an editor, an agent's shell) has a starter that still runs. Telling the two
+ * apart is the caller's decision (`planTestPortClaim`); this only reads the facts.
+ *
+ * Reads `/proc/<pid>/stat` on Linux, else `ps -o pgid=,ppid=`. Windows is never asked.
+ */
+export async function processOrigin(
+  pid: number,
+  options: ProcessOriginOptions = {},
+): Promise<ProcessOrigin | undefined> {
+  const platform = options.platform ?? process.platform;
+  if (!isValidPid(pid) || isWindows(platform)) return undefined;
+  const isAlive = options.isAlive ?? isPidAlive;
+  const pgid = (await processIds(pid, platform, options))?.pgid;
+  // pgid 0 / 1 belong to the kernel and init: nothing `lt dev` starts lives there.
+  if (pgid === undefined || pgid <= 1) return undefined;
+  if (!isAlive(pgid)) return { leader: 'gone', pgid };
+  const parentPid = (await processIds(pgid, platform, options))?.ppid;
+  if (parentPid === undefined) return isAlive(pgid) ? undefined : { leader: 'gone', pgid };
+  const parentCommand = await processCommand(parentPid, platform, options);
+  return {
+    // `systemd --user` sets itself as subreaper, so a Linux desktop session adopts orphans there.
+    adopted: parentPid === 1 || (platform === 'linux' && parentCommand === 'systemd'),
+    leader: 'running',
+    leaderCommand: await processCommand(pgid, platform, options),
+    leaderCwd: await processCwd(pgid, options),
+    parentCommand,
+    parentPid,
+    pgid,
+  };
 }
 
 /**
@@ -742,6 +811,59 @@ async function portOwners(
   if (isWindows(options.platform)) return windowsPortOwners(ports, capture);
   // Minimal Linux images (Ubuntu Server, WSL, containers) ship `ss` (iproute2) but no `lsof`.
   return (await lsofPortOwners(ports, capture)) ?? ssPortOwners(ports, capture);
+}
+
+/**
+ * The executable name of a running process, for a message only: `/proc/<pid>/comm` on
+ * Linux, else `ps -o comm=` (macOS prints a full path there, so only its last segment).
+ */
+async function processCommand(
+  pid: number,
+  platform: NodeJS.Platform,
+  options: ProcessOriginOptions,
+): Promise<string | undefined> {
+  if (platform === 'linux') {
+    try {
+      const comm = (options.readFile ?? ((path) => readFileSync(path, 'utf8')))(`/proc/${pid}/comm`).trim();
+      if (comm) return comm;
+    } catch {
+      // No procfs: ps below may still answer.
+    }
+  }
+  const out = (await (options.capture ?? captureStdout)('ps', ['-o', 'comm=', '-p', String(pid)]))?.trim();
+  return out ? out.split('/').pop() : undefined;
+}
+
+/**
+ * Process group and parent of a running process, or `undefined` when they cannot be read.
+ * Linux reads `/proc/<pid>/stat`: the command name sits in parentheses and may itself
+ * contain spaces or parentheses, so the fields are counted from the LAST `)`. Elsewhere,
+ * and on a Linux without a readable procfs, `ps -o pgid=,ppid=` answers.
+ */
+async function processIds(
+  pid: number,
+  platform: NodeJS.Platform,
+  options: ProcessOriginOptions,
+): Promise<undefined | { pgid: number; ppid: number }> {
+  const parse = (pgid: string | undefined, ppid: string | undefined) =>
+    pgid && ppid && /^\d+$/.test(pgid) && /^\d+$/.test(ppid) ? { pgid: Number(pgid), ppid: Number(ppid) } : undefined;
+  if (platform === 'linux') {
+    try {
+      const stat = (options.readFile ?? ((path) => readFileSync(path, 'utf8')))(`/proc/${pid}/stat`);
+      // After `pid (comm) `: state ppid pgrp …
+      const [, ppid, pgrp] = stat
+        .slice(stat.lastIndexOf(')') + 1)
+        .trim()
+        .split(/\s+/);
+      const ids = parse(pgrp, ppid);
+      if (ids) return ids;
+    } catch {
+      // No procfs, or the process is gone: ps below has the last word.
+    }
+  }
+  const out = await (options.capture ?? captureStdout)('ps', ['-o', 'pgid=,ppid=', '-p', String(pid)]);
+  const [pgid, ppid] = (out ?? '').trim().split(/\s+/);
+  return parse(pgid, ppid);
 }
 
 /**

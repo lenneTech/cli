@@ -30,7 +30,7 @@ import { probePorts, runChildInherit, spawnDetached } from '../src/lib/dev-proce
 import { DevProjectLayout } from '../src/lib/dev-project';
 import { TEST_SESSION_FILE } from '../src/lib/dev-state';
 import { bringUpTestSession, tearDownTestSession, TestSessionLogger } from '../src/lib/dev-test-session';
-import { isAlive } from './support/orphaned-group';
+import { isAlive, spawnAdoptedLeader, spawnOrphanedGroup } from './support/orphaned-group';
 
 vi.mock('../src/lib/dev-process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/lib/dev-process')>()),
@@ -160,6 +160,7 @@ describe('bringUpTestSession — a test port an earlier run left taken (DEV-3153
   let layout: DevProjectLayout;
   let identity: DevIdentity;
   const started: number[] = [];
+  const cleanups: Array<() => void> = [];
 
   /** A real detached process standing in for what holds the port, started in `cwd`. */
   const startHolder = (cwd: string) => {
@@ -216,6 +217,7 @@ describe('bringUpTestSession — a test port an earlier run left taken (DEV-3153
   });
 
   afterEach(() => {
+    for (const cleanup of cleanups.splice(0)) cleanup();
     for (const pid of started.splice(0)) {
       try {
         process.kill(-pid, 'SIGKILL');
@@ -226,8 +228,11 @@ describe('bringUpTestSession — a test port an earlier run left taken (DEV-3153
     rmSync(root, { force: true, recursive: true });
   });
 
+  // The ticket's shape: the `pnpm dev` wrapper exited, the server it started kept the port.
   itPosix('stops a leftover that runs in this project and starts the stack', async () => {
-    const leftover = startHolder(layout.appDir!);
+    const group = await spawnOrphanedGroup(undefined, layout.appDir!);
+    cleanups.push(group.cleanup);
+    const leftover = group.childPid;
     portHeldBy(leftover);
     const warnings: string[] = [];
 
@@ -238,6 +243,38 @@ describe('bringUpTestSession — a test port an earlier run left taken (DEV-3153
     expect(isAlive(leftover)).toBe(false);
     expect(spawnDetachedMock).toHaveBeenCalled();
     expect(warnings.join('\n')).toMatch(new RegExp(`port 4500 was still held by node \\(pid ${leftover}\\)`));
+  });
+
+  // The other shape: a server spawned directly (`node dist/src/main.js`), whose `lt dev test`
+  // run ended without stopping it. It leads its own group and init adopted it.
+  itPosix('stops a leftover that init adopted when its run ended', async (ctx) => {
+    const adopted = await spawnAdoptedLeader(layout.apiDir!);
+    cleanups.push(adopted.cleanup);
+    // A Linux session with a subreaper adopts it there instead; that reads as "started".
+    if (adopted.parentPid !== 1) ctx.skip();
+    portHeldBy(adopted.pid);
+
+    await expect(bringUpTestSession(layout, identity, silentLog)).rejects.toThrow('stop after the API start');
+
+    expect(isAlive(adopted.pid)).toBe(false);
+    expect(spawnDetachedMock).toHaveBeenCalled();
+  });
+
+  // A server someone started by hand in the project (a terminal, an editor, an agent's shell)
+  // runs there just like a leftover does, but whatever started it is still alive. It is no
+  // leftover, and stopping it would end someone's running work.
+  itPosix('leaves a process inside the project alone while whatever started it still runs', async () => {
+    const started = startHolder(layout.apiDir!);
+    portHeldBy(started);
+
+    await expect(bringUpTestSession(layout, identity, silentLog)).rejects.toThrow(
+      new RegExp(
+        `test internal port 4500 already in use by node \\(pid ${started}\\), whose starter .*\\(pid ${process.pid}\\) still runs`,
+      ),
+    );
+
+    expect(isAlive(started)).toBe(true);
+    expect(spawnDetachedMock).not.toHaveBeenCalled();
   });
 
   itPosix('leaves a process that runs elsewhere alone and refuses, naming it', async () => {

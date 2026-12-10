@@ -92,3 +92,13 @@ export function signalVerdict(pid: unknown, signal: unknown, spawned: ReadonlySe
 export function takeViolations(): string[] {
   return holder[STATE]?.violations.splice(0) ?? [];
 }
+
+/**
+ * Let this worker signal a process it started INDIRECTLY: through a starter it spawned
+ * and let exit, so the process looks like a leftover of an ended run (see
+ * `orphaned-group.ts`). The guard records direct children only, so a test that builds
+ * such a process names it here. Never call it with a pid the test did not start.
+ */
+export function trustIndirectChild(pid: number): void {
+  holder[STATE]?.spawned.add(pid);
+}

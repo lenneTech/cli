@@ -360,6 +360,154 @@ describe('processCwd', () => {
   });
 });
 
+describe('processOrigin (DEV-3153)', () => {
+  const { processOrigin } = devProcessModule;
+  /** A fake `ps`: answers `pgid=,ppid=`, `comm=` and lsof's cwd from the tables given. */
+  const psFrom =
+    (ids: Record<number, [number, number]>, comms: Record<number, string>, cwds: Record<number, string> = {}) =>
+    async (command: string, args: string[]): Promise<null | string> => {
+      const pid = Number(args[args.indexOf('-p') + 1]);
+      if (command === 'lsof') return cwds[pid] ? `p${pid}\nfcwd\nn${cwds[pid]}\n` : '';
+      if (args.includes('pgid=,ppid=')) return ids[pid] ? `  ${ids[pid][0]}   ${ids[pid][1]}\n` : '';
+      return comms[pid] ? `${comms[pid]}\n` : '';
+    };
+  const alive =
+    (...pids: number[]) =>
+    (pid: number) =>
+      pids.includes(pid);
+
+  it('says the leader is gone when the group outlived it: the ticket leftover', async () => {
+    const origin = await processOrigin(4242, {
+      capture: psFrom({ 4242: [4200, 1] }, {}),
+      isAlive: alive(4242),
+      platform: 'darwin',
+    });
+    expect(origin).toEqual({ leader: 'gone', pgid: 4200 });
+  });
+
+  it('names an adopted leader, its command and where it runs', async () => {
+    const origin = await processOrigin(4242, {
+      capture: psFrom(
+        { 4200: [4200, 1], 4242: [4200, 4200] },
+        { 1: '/sbin/launchd', 4200: '/usr/local/bin/pnpm' },
+        {
+          4200: '/work/acme/projects/app',
+        },
+      ),
+      isAlive: alive(4200, 4242),
+      platform: 'darwin',
+    });
+    expect(origin).toEqual({
+      adopted: true,
+      leader: 'running',
+      leaderCommand: 'pnpm',
+      leaderCwd: '/work/acme/projects/app',
+      parentCommand: 'launchd',
+      parentPid: 1,
+      pgid: 4200,
+    });
+  });
+
+  it('names a starter that still runs as not adopted', async () => {
+    const origin = await processOrigin(4242, {
+      capture: psFrom({ 4242: [4242, 777] }, { 777: '-zsh', 4242: 'node' }, { 4242: '/work/acme' }),
+      isAlive: alive(777, 4242),
+      platform: 'darwin',
+    });
+    expect(origin).toMatchObject({ adopted: false, leader: 'running', parentCommand: '-zsh', parentPid: 777 });
+  });
+
+  it('reads /proc/<pid>/stat on Linux, counting fields from the last parenthesis', async () => {
+    const files: Record<string, string> = {
+      // A command name may contain spaces and parentheses.
+      '/proc/4242/stat': '4242 (node (worker) x) S 4200 4200 4200 0 -1 4194560 ...',
+      '/proc/4200/stat': '4200 (pnpm) S 1 4200 4200 0 -1 4194560 ...',
+      '/proc/1/comm': 'systemd\n',
+      '/proc/4200/comm': 'pnpm\n',
+    };
+    const origin = await processOrigin(4242, {
+      capture: async () => {
+        throw new Error('ps must not run');
+      },
+      isAlive: alive(4200, 4242),
+      platform: 'linux',
+      readFile: (path) => {
+        if (path in files) return files[path];
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      readLink: () => '/home/dev/acme/projects/app',
+    });
+    expect(origin).toEqual({
+      adopted: true,
+      leader: 'running',
+      leaderCommand: 'pnpm',
+      leaderCwd: '/home/dev/acme/projects/app',
+      parentCommand: 'systemd',
+      parentPid: 1,
+      pgid: 4200,
+    });
+  });
+
+  it('counts the systemd --user subreaper as adoption on Linux only', async () => {
+    const ids = { 4242: [4242, 900] as [number, number] };
+    const linux = await processOrigin(4242, {
+      capture: psFrom(ids, { 900: 'systemd', 4242: 'node' }, { 4242: '/home/dev/acme' }),
+      isAlive: alive(900, 4242),
+      platform: 'linux',
+      readFile: () => {
+        throw new Error('no procfs');
+      },
+      readLink: () => {
+        throw new Error('no procfs');
+      },
+    });
+    expect(linux).toMatchObject({ adopted: true, parentPid: 900 });
+    const darwin = await processOrigin(4242, {
+      capture: psFrom(ids, { 900: 'systemd', 4242: 'node' }, { 4242: '/Users/dev/acme' }),
+      isAlive: alive(900, 4242),
+      platform: 'darwin',
+    });
+    expect(darwin).toMatchObject({ adopted: false, parentPid: 900 });
+  });
+
+  it('is undefined when nothing can be read, for the group of init, on Windows and for an invalid pid', async () => {
+    const capture = vi.fn(async () => '');
+    await expect(processOrigin(4242, { capture, platform: 'darwin' })).resolves.toBeUndefined();
+    await expect(
+      processOrigin(4242, { capture: psFrom({ 4242: [1, 1] }, {}), isAlive: alive(1), platform: 'darwin' }),
+    ).resolves.toBeUndefined();
+    const never = vi.fn(async () => 'x');
+    await expect(processOrigin(4242, { capture: never, platform: 'win32' })).resolves.toBeUndefined();
+    await expect(processOrigin(0, { capture: never, platform: 'darwin' })).resolves.toBeUndefined();
+    expect(never).not.toHaveBeenCalled();
+  });
+
+  // What a server started by hand looks like: its starter (here this worker) still runs.
+  (process.platform === 'win32' ? it.skip : it)('reads a real detached child as started by this process', async () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await expect(processOrigin(child.pid as number)).resolves.toMatchObject({
+        adopted: false,
+        leader: 'running',
+        parentPid: process.pid,
+        pgid: child.pid,
+      });
+    } finally {
+      process.kill(-(child.pid as number), 'SIGKILL');
+    }
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('reads a real group whose leader exited as gone', async () => {
+    const group = await spawnOrphanedGroup();
+    try {
+      await expect(processOrigin(group.childPid)).resolves.toEqual({ leader: 'gone', pgid: group.leaderPid });
+    } finally {
+      group.cleanup();
+    }
+  });
+});
+
 describe('isProcessTreeAlive', () => {
   const { isProcessTreeAlive } = devProcessModule;
 
