@@ -60,7 +60,7 @@ describe('lt dev down', () => {
   });
 
   itPosix('stops what an exited wrapper left running instead of calling it already dead', async () => {
-    const group = await spawnOrphanedGroup();
+    const group = await spawnOrphanedGroup(undefined, root);
     groups.push(group);
     saveSession(root, { pids: { app: group.leaderPid }, startedAt: '2026-12-09T00:00:00Z' });
 
@@ -71,6 +71,25 @@ describe('lt dev down', () => {
     expect(success).toContain(
       `Stopped: app (pid ${group.leaderPid}, had exited; stopped the processes it left running)`,
     );
+  });
+
+  // A stale state.json (a reboot, a killed `lt`) names a pid that exited long ago. Its number
+  // can by now be the id of an unrelated group whose leader exited too: a login shell's
+  // leftover jobs, an app's helpers. That group runs outside this project and is no leftover.
+  itPosix('leaves a group alone that runs outside the project under a recorded pid', async () => {
+    const elsewhere = mkdtempSync(join(tmpdir(), 'lt-dev-down-foreign-'));
+    try {
+      const group = await spawnOrphanedGroup(undefined, elsewhere);
+      groups.push(group);
+      saveSession(root, { pids: { app: group.leaderPid }, startedAt: '2026-12-09T00:00:00Z' });
+
+      const { success } = await runDown();
+
+      expect(isAlive(group.childPid)).toBe(true);
+      expect(success.join('\n')).toContain(`app (pid ${group.leaderPid}, already dead; its process group`);
+    } finally {
+      rmSync(elsewhere, { force: true, recursive: true });
+    }
   });
 
   it('still reports a pid with nothing left as already dead', async () => {

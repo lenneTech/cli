@@ -360,6 +360,71 @@ describe('processCwd', () => {
   });
 });
 
+describe('groupRunsInside / nestedCheckout (DEV-3153)', () => {
+  const { groupRunsInside, nestedCheckout } = devProcessModule;
+  /** A fake `ps -axo pid=,pgid=` and `lsof -d cwd` over the given processes. */
+  const host =
+    (procs: Array<{ cwd?: string; pgid: number; pid: number }>) =>
+    async (command: string, args: string[]): Promise<null | string> => {
+      if (command === 'ps') return procs.map((p) => `  ${p.pid}  ${p.pgid}`).join('\n') + '\n';
+      const pid = Number(args[args.indexOf('-p') + 1]);
+      const cwd = procs.find((p) => p.pid === pid)?.cwd;
+      return cwd ? `p${pid}\nfcwd\nn${cwd}\n` : '';
+    };
+  const options = (procs: Array<{ cwd?: string; pgid: number; pid: number }>) => ({
+    capture: host(procs),
+    exists: () => false,
+    platform: 'darwin' as NodeJS.Platform,
+  });
+
+  it('is true when every member of the group runs inside the project', async () => {
+    const procs = [
+      { cwd: '/work/acme/projects/app', pgid: 900, pid: 901 },
+      { cwd: '/work/acme/projects/app', pgid: 900, pid: 902 },
+      { cwd: '/Users/dev', pgid: 1, pid: 50 },
+    ];
+    await expect(groupRunsInside(900, '/work/acme', options(procs))).resolves.toBe(true);
+  });
+
+  // The stale-pid case: the recorded number is now the id of a login shell's leftover jobs.
+  it('is false as soon as one member runs elsewhere, or cannot be read', async () => {
+    await expect(
+      groupRunsInside(
+        900,
+        '/work/acme',
+        options([
+          { cwd: '/work/acme/projects/app', pgid: 900, pid: 901 },
+          { cwd: '/Users/dev', pgid: 900, pid: 902 },
+        ]),
+      ),
+    ).resolves.toBe(false);
+    await expect(groupRunsInside(900, '/work/acme', options([{ pgid: 900, pid: 901 }]))).resolves.toBe(false);
+    await expect(groupRunsInside(900, '/work/acme', options([]))).resolves.toBe(false);
+  });
+
+  it('is false for a group running in a checkout nested in the project', async () => {
+    const procs = [{ cwd: '/work/acme/.claude/worktrees/feat/projects/app', pgid: 900, pid: 901 }];
+    await expect(
+      groupRunsInside(900, '/work/acme', {
+        ...options(procs),
+        exists: (path) => path === '/work/acme/.claude/worktrees/feat/.git',
+      }),
+    ).resolves.toBe(false);
+  });
+
+  it('nestedCheckout names the nearest .git below the root, never the root itself', () => {
+    const exists = (path: string) =>
+      ['/work/acme/.git', '/work/acme/.claude/worktrees/feat/.git', '/work/acme/vendor/lib/.git'].includes(path);
+    expect(nestedCheckout('/work/acme/.claude/worktrees/feat/projects/api', ['/work/acme'], exists)).toBe(
+      '/work/acme/.claude/worktrees/feat',
+    );
+    expect(nestedCheckout('/work/acme/vendor/lib', ['/work/acme'], exists)).toBe('/work/acme/vendor/lib');
+    expect(nestedCheckout('/work/acme/projects/api', ['/work/acme'], exists)).toBeUndefined();
+    expect(nestedCheckout('/work/acme', ['/work/acme'], exists)).toBeUndefined();
+    expect(nestedCheckout('/elsewhere/x', ['/work/acme'], exists)).toBeUndefined();
+  });
+});
+
 describe('processOrigin (DEV-3153)', () => {
   const { processOrigin } = devProcessModule;
   /** A fake `ps`: answers `pgid=,ppid=`, `comm=` and lsof's cwd from the tables given. */
@@ -448,9 +513,11 @@ describe('processOrigin (DEV-3153)', () => {
     });
   });
 
-  it('counts the systemd --user subreaper as adoption on Linux only', async () => {
+  // A subreaper also adopts an IDE started with `code .` from a terminal in the project, which
+  // keeps the project as its working directory. Only init counts, so that IDE's group is refused.
+  it('counts only init as adoption, not a subreaper such as systemd --user', async () => {
     const ids = { 4242: [4242, 900] as [number, number] };
-    const linux = await processOrigin(4242, {
+    const origin = await processOrigin(4242, {
       capture: psFrom(ids, { 900: 'systemd', 4242: 'node' }, { 4242: '/home/dev/acme' }),
       isAlive: alive(900, 4242),
       platform: 'linux',
@@ -461,13 +528,7 @@ describe('processOrigin (DEV-3153)', () => {
         throw new Error('no procfs');
       },
     });
-    expect(linux).toMatchObject({ adopted: true, parentPid: 900 });
-    const darwin = await processOrigin(4242, {
-      capture: psFrom(ids, { 900: 'systemd', 4242: 'node' }, { 4242: '/Users/dev/acme' }),
-      isAlive: alive(900, 4242),
-      platform: 'darwin',
-    });
-    expect(darwin).toMatchObject({ adopted: false, parentPid: 900 });
+    expect(origin).toMatchObject({ adopted: false, parentCommand: 'systemd', parentPid: 900 });
   });
 
   it('is undefined when nothing can be read, for the group of init, on Windows and for an invalid pid', async () => {

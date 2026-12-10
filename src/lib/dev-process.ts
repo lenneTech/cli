@@ -9,14 +9,27 @@
  *   answers on every platform) and — where the platform can say — who holds it.
  */
 import { ChildProcess, spawn } from 'child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync } from 'fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from 'fs';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { Socket } from 'net';
-import { dirname } from 'path';
+import { dirname, join, resolve } from 'path';
 
 import { isPidAlive, isValidPid } from './dev-state';
 import { isWindows, spawnCmd, spawnCmdSync } from './platform';
+import { isPathInside } from './safe-paths';
 
 /**
  * Who is bound to each of `ports`, and whether that could be established at all.
@@ -72,12 +85,21 @@ export interface ProcessCwdOptions {
   readLink?: (path: string) => string;
 }
 
+/** Injection points for `groupRunsInside`, so every branch is assertable from any host. */
+export interface ProcessGroupOptions extends ProcessCwdOptions {
+  /** Default: `fs.existsSync`. Asks whether a directory holds a `.git` entry (`nestedCheckout`). */
+  exists?: (path: string) => boolean;
+}
+
 /**
  * Who a process belongs to, read off its process group (see `processOrigin`).
  *
  * - `gone`: the group's leader has exited. Its members are orphans of a start that ended.
  * - `running`: the leader still runs. `adopted` says whether the process that spawned it
- *   has ended (its parent is now init, or the `systemd --user` subreaper on Linux);
+ *   has ended (its parent is now init, pid 1). A Linux session with a subreaper
+ *   (`systemd --user`) adopts there instead; that reads as not adopted, which only costs a
+ *   refusal: an IDE started from a terminal in the project with `code .` is adopted by the
+ *   same subreaper and keeps the project as its working directory;
  *   otherwise `parentPid` names the starter that still runs. `leaderCwd` is where the
  *   leader runs: an app launched from the Dock or Finder is adopted by birth and leads the
  *   group of everything it spawns, but it does not run inside a project.
@@ -208,6 +230,29 @@ export function detachedSpawnCommand(
 }
 
 /**
+ * Whether every member of process group `pgid` runs inside the project at `root` (POSIX), and
+ * there is at least one. False when the members cannot be listed or a working directory cannot
+ * be read: the answer that leaves the group alone (DEV-3153).
+ *
+ * Asked before stopping a group whose recorded leader has already exited. A session file
+ * outlives its processes (a reboot, a killed `lt`), and by the time it is read the recorded
+ * pid can be the id of an unrelated group whose leader exited as well: a login shell's
+ * leftover jobs, an app's helper processes. Every component `lt dev` starts runs in the API or
+ * App directory, so a group of its own passes, and those do not.
+ */
+export async function groupRunsInside(pgid: number, root: string, options: ProcessGroupOptions = {}): Promise<boolean> {
+  const members = await processGroupMembers(pgid, options);
+  if (!members || members.length === 0) return false;
+  const roots = projectRootSpellings(root);
+  for (const pid of members) {
+    const cwd = await processCwd(pid, options);
+    if (cwd === undefined || !roots.some((r) => isPathInside(r, cwd))) return false;
+    if (nestedCheckout(cwd, roots, options.exists) !== undefined) return false;
+  }
+  return true;
+}
+
+/**
  * HTTP status of `url`, or null when the request could not be made at all.
  *
  * Node's own client rather than `curl`. That removes three separate hazards at
@@ -316,6 +361,28 @@ export function killProcessGroup(pid: number, options: TerminateOptions = {}): b
 }
 
 /**
+ * The checkout nested in the project that `dir` lies in, if any: the nearest directory between
+ * `dir` and the project root (the root itself excluded) that holds a `.git` entry. A worktree
+ * Claude Code keeps under `.claude/worktrees/<name>` (a `.git` file at its top) and a submodule
+ * are other checkouts, even though their paths lie under the root (DEV-3153).
+ * @param roots - The project root in each spelling (`projectRootSpellings`)
+ */
+export function nestedCheckout(
+  dir: string,
+  roots: string[],
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  for (const root of roots) {
+    const top = resolve(root);
+    if (!isPathInside(top, dir)) continue;
+    for (let current = resolve(dir); current !== top && isPathInside(top, current); current = dirname(current)) {
+      if (exists(join(current, '.git'))) return current;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Decide whether `pid` may be signalled, and how. Pure — the only gate between
  * a number read from disk (`state.json`) or from `lsof` and a real signal.
  *
@@ -418,8 +485,7 @@ export async function processOrigin(
   if (parentPid === undefined) return isAlive(pgid) ? undefined : { leader: 'gone', pgid };
   const parentCommand = await processCommand(parentPid, platform, options);
   return {
-    // `systemd --user` sets itself as subreaper, so a Linux desktop session adopts orphans there.
-    adopted: parentPid === 1 || (platform === 'linux' && parentCommand === 'systemd'),
+    adopted: parentPid === 1,
     leader: 'running',
     leaderCommand: await processCommand(pgid, platform, options),
     leaderCwd: await processCwd(pgid, options),
@@ -427,6 +493,19 @@ export async function processOrigin(
     parentPid,
     pgid,
   };
+}
+
+/**
+ * The project root as given and as resolved. `lsof` and `/proc` report real paths, so a root
+ * under a symlink (macOS reports `/private/var/…` for `/var/…`) must be compared in both.
+ */
+export function projectRootSpellings(root: string): string[] {
+  try {
+    const resolved = realpathSync(root);
+    return resolved === root ? [root] : [root, resolved];
+  } catch {
+    return [root];
+  }
 }
 
 /**
@@ -832,6 +911,44 @@ async function processCommand(
   }
   const out = (await (options.capture ?? captureStdout)('ps', ['-o', 'comm=', '-p', String(pid)]))?.trim();
   return out ? out.split('/').pop() : undefined;
+}
+
+/**
+ * Pids of the running members of process group `pgid`, or `undefined` when they cannot be
+ * listed: `ps -axo pid=,pgid=`, else (a Linux image without procps) every `/proc/<pid>/stat`.
+ */
+async function processGroupMembers(pgid: number, options: ProcessGroupOptions): Promise<number[] | undefined> {
+  const out = await (options.capture ?? captureStdout)('ps', ['-axo', 'pid=,pgid=']);
+  if (out) {
+    return out
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter(([pid, group]) => group === pgid && Number.isInteger(pid) && pid > 0)
+      .map(([pid]) => pid);
+  }
+  if ((options.platform ?? process.platform) !== 'linux') return undefined;
+  try {
+    return readdirSync('/proc')
+      .filter((entry) => /^\d+$/.test(entry))
+      .filter((entry) => {
+        try {
+          const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+          return (
+            Number(
+              stat
+                .slice(stat.lastIndexOf(')') + 1)
+                .trim()
+                .split(/\s+/)[2],
+            ) === pgid
+          );
+        } catch {
+          return false;
+        }
+      })
+      .map(Number);
+  } catch {
+    return undefined;
+  }
 }
 
 /**

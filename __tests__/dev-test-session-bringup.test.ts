@@ -277,6 +277,27 @@ describe('bringUpTestSession — a test port an earlier run left taken (DEV-3153
     expect(spawnDetachedMock).not.toHaveBeenCalled();
   });
 
+  // A Claude Code worktree lives INSIDE the main checkout (`.claude/worktrees/<name>`) and,
+  // with the same package name, gets the same test slug. A stack kept there with
+  // `lt dev test --keep` runs inside this project's directory and init adopted it, but it is
+  // another checkout's deliberately kept stack, not a leftover of this one.
+  itPosix('leaves a kept stack of a checkout nested in the project alone', async (ctx) => {
+    const nested = join(root, '.claude', 'worktrees', 'feat');
+    mkdirSync(join(nested, 'projects', 'api'), { recursive: true });
+    writeFileSync(join(nested, '.git'), 'gitdir: /somewhere/.git/worktrees/feat\n');
+    const kept = await spawnAdoptedLeader(join(nested, 'projects', 'api'));
+    cleanups.push(kept.cleanup);
+    if (kept.parentPid !== 1) ctx.skip();
+    portHeldBy(kept.pid);
+
+    await expect(bringUpTestSession(layout, identity, silentLog)).rejects.toThrow(
+      new RegExp(`already in use by node \\(pid ${kept.pid}\\), which runs in another checkout`),
+    );
+
+    expect(isAlive(kept.pid)).toBe(true);
+    expect(spawnDetachedMock).not.toHaveBeenCalled();
+  });
+
   itPosix('leaves a process that runs elsewhere alone and refuses, naming it', async () => {
     const elsewhere = mkdtempSync(join(tmpdir(), 'lt-dev-test-foreign-'));
     try {

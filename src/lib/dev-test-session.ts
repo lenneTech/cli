@@ -29,7 +29,7 @@
  * session file, registry entry), so a stale session is always safely reclaimed.
  */
 
-import { existsSync, readdirSync, realpathSync, rmSync } from 'fs';
+import { existsSync, readdirSync, rmSync } from 'fs';
 import { cpus, totalmem } from 'os';
 import { join } from 'path';
 
@@ -48,11 +48,14 @@ import { buildTestIdentity, DevIdentity } from './dev-identity';
 import { type PackageManagerCommand, pickPackageManager } from './dev-package-manager';
 import { addToGitignore, autoPatch } from './dev-patches';
 import {
+  groupRunsInside,
   isProcessTreeAlive,
+  nestedCheckout,
   probePorts,
   processCwd,
   processOrigin,
   type ProcessOrigin,
+  projectRootSpellings,
   runChildInherit,
   runChildToFile,
   spawnDetached,
@@ -312,6 +315,13 @@ const TEST_APP_LOG = 'app.test.log';
 const TEST_BRIDGE_FILE = '.env.test';
 /** Internal port band for the test stack — distinct from the dev band (4000+). */
 const TEST_PORT_BASE = 4500;
+
+/**
+ * What `lt dev down` and the test teardown report for a recorded pid that exited while a group
+ * of that id still runs elsewhere (`groupRunsInside`): left running, never stopped (DEV-3153).
+ */
+export const FOREIGN_GROUP_NOTE =
+  'already dead; its process group id now belongs to processes outside this project, left running';
 
 /**
  * Throwaway initial-admin credentials for the isolated `lt dev test` database.
@@ -865,8 +875,10 @@ export function migrationFailedError(dbName: string, exitCode: null | number): E
  * this stack left behind (the teardown dropped the registry entry, the process stayed) holds
  * exactly the port this run allocates again. Such a leftover is reclaimed, but only when both
  * hold:
- * - its working directory lies inside this project. That ties the listener to this checkout,
- *   not to a parallel checkout of the same project or to anything else on the machine.
+ * - its working directory lies inside this project, and not in another checkout nested in it
+ *   (`nestedCheckout`: a worktree under `.claude/worktrees/`, a submodule). That ties the
+ *   listener to this checkout, not to a parallel checkout of the same project, which shares
+ *   this project's test slug, or to anything else on the machine.
  * - it is orphaned (`processOrigin`): its process group's leader has exited, or was adopted
  *   by init and runs inside this project too. A server someone started in the project by
  *   hand (a terminal, an editor, an agent's shell) has a starter that still runs, and so has
@@ -881,6 +893,8 @@ export function migrationFailedError(dbName: string, exitCode: null | number): E
  */
 export function planTestPortClaim(input: {
   cwd: string | undefined;
+  /** Default: `fs.existsSync`. Asks whether a directory holds a `.git` entry (`nestedCheckout`). */
+  exists?: (path: string) => boolean;
   origin: ProcessOrigin | undefined;
   owner: undefined | { command: string; pid: number };
   platform?: NodeJS.Platform;
@@ -898,6 +912,17 @@ export function planTestPortClaim(input: {
   if (!projectRoots.some((root) => isPathInside(root, cwd))) {
     return { kind: 'refuse', message: `${held}, which runs outside this project (${cwd}) and was left running.` };
   }
+  const inNestedCheckout = (dir: string): TestPortClaim | undefined => {
+    const nested = nestedCheckout(dir, projectRoots, input.exists);
+    return nested === undefined
+      ? undefined
+      : {
+          kind: 'refuse',
+          message: `${held}, which runs in another checkout nested in this project (${nested}) and was left running.`,
+        };
+  };
+  const nestedOwner = inNestedCheckout(cwd);
+  if (nestedOwner) return nestedOwner;
   if (origin === undefined) {
     return { kind: 'refuse', message: `${held}, whose process group could not be read, so it was left running.` };
   }
@@ -917,6 +942,8 @@ export function planTestPortClaim(input: {
         message: `${held}, whose process group belongs to ${leader} outside this project (${leaderCwd ?? 'unknown directory'}), so it was left running.`,
       };
     }
+    const nestedLeader = inNestedCheckout(leaderCwd);
+    if (nestedLeader) return nestedLeader;
   }
   return { command: owner.command, cwd, kind: 'reclaim', pid: owner.pid, port };
 }
@@ -1169,8 +1196,14 @@ export async function tearDownTestSession(
       // The recorded pid can be gone while what it started still holds the port:
       // the `pnpm dev` wrapper of the App fallback exits, its `nuxt dev` stays.
       // Calling that "already dead" left the port taken for every following run
-      // (DEV-3153), so the group is stopped either way.
-      const note = isPidAlive(pid) ? '' : ', had exited; stopped the processes it left running';
+      // (DEV-3153), so the group is stopped either way, but only while it still runs in
+      // this project: a stale session file's pid can by now name an unrelated group.
+      const exited = !isPidAlive(pid);
+      if (exited && !(await groupRunsInside(pid, layout.root))) {
+        stopped.push(`${name} (pid ${pid}, ${FOREIGN_GROUP_NOTE})`);
+        continue;
+      }
+      const note = exited ? ', had exited; stopped the processes it left running' : '';
       // SIGTERM → wait → SIGKILL. A compiled `node dist` API catches SIGTERM
       // for graceful shutdown and can hang on open Mongo connections, so a
       // single SIGTERM would leave it listening + holding the test DB. Escalate
@@ -1309,15 +1342,9 @@ async function reclaimTestPort(
   projectRoot: string,
   log: TestSessionLogger,
 ): Promise<void> {
-  let resolvedRoot = projectRoot;
-  try {
-    resolvedRoot = realpathSync(projectRoot);
-  } catch {
-    // Keep the root as given; the comparison then simply has one spelling less.
-  }
   const cwd = owner ? await processCwd(owner.pid) : undefined;
   const origin = owner ? await processOrigin(owner.pid) : undefined;
-  const claim = planTestPortClaim({ cwd, origin, owner, port, projectRoots: [projectRoot, resolvedRoot] });
+  const claim = planTestPortClaim({ cwd, origin, owner, port, projectRoots: projectRootSpellings(projectRoot) });
   if (claim.kind === 'refuse') throw new Error(claim.message);
   log.warn(
     `port ${port} was still held by ${claim.command} (pid ${claim.pid}) in ${claim.cwd}, ` +

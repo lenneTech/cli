@@ -537,7 +537,7 @@ describe('dev-test-session', () => {
     (process.platform === 'win32' ? test.skip : test)(
       'stops what an exited wrapper left running instead of calling it already dead',
       async () => {
-        const group = await spawnOrphanedGroup();
+        const group = await spawnOrphanedGroup(undefined, projectRoot);
         try {
           saveSession(
             projectRoot,
@@ -553,6 +553,31 @@ describe('dev-test-session', () => {
           );
         } finally {
           group.cleanup();
+        }
+      },
+    );
+
+    // A stale session file names a pid that exited long ago; its number can now be the id of
+    // an unrelated group whose leader exited too (a login shell's jobs, an app's helpers).
+    (process.platform === 'win32' ? test.skip : test)(
+      'leaves a group alone that runs outside the project under a recorded pid',
+      async () => {
+        const elsewhere = mkdtempSync(join(tmpdir(), 'lt-dev-test-session-foreign-'));
+        const group = await spawnOrphanedGroup(undefined, elsewhere);
+        try {
+          saveSession(
+            projectRoot,
+            { pids: { app: group.leaderPid }, startedAt: '2026-12-09T00:00:00Z' },
+            TEST_SESSION_FILE,
+          );
+
+          const result = await tearDownTestSession(layout, baseIdentity, silentLog, { silent: true });
+
+          expect(isAlive(group.childPid)).toBe(true);
+          expect(result.stopped.join('\n')).toContain(`app (pid ${group.leaderPid}, already dead; its process group`);
+        } finally {
+          group.cleanup();
+          rmSync(elsewhere, { force: true, recursive: true });
         }
       },
     );
@@ -762,6 +787,36 @@ describe('dev-test-session', () => {
       expect(
         planTestPortClaim({ ...base, cwd: '/work/acme/projects/api', origin: running({ leaderCwd: undefined }) }).kind,
       ).toBe('refuse');
+    });
+
+    // A worktree inside the checkout (`.claude/worktrees/<name>`, a `.git` file at its top) or
+    // a submodule is another checkout, even though its path lies under the project root.
+    test('a process in a checkout nested in the project is refused', () => {
+      const exists = (path: string) => path === '/work/acme/.claude/worktrees/feat/.git';
+      const cwd = '/work/acme/.claude/worktrees/feat/projects/api';
+      expect(planTestPortClaim({ ...base, cwd, exists })).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), which runs in another checkout nested in ' +
+          'this project (/work/acme/.claude/worktrees/feat) and was left running.',
+      });
+      // The adopted leader is held to the same rule as the owner.
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: '/work/acme/projects/api',
+          exists,
+          origin: running({ leaderCwd: cwd }),
+        }).kind,
+      ).toBe('refuse');
+      // The project root's own `.git` does not count: it is this checkout.
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: '/work/acme/projects/api',
+          exists: (path) => path === '/work/acme/.git',
+        }).kind,
+      ).toBe('reclaim');
     });
 
     test('a process group that could not be read is never a match', () => {

@@ -3,10 +3,10 @@ import { GluegunCommand } from 'gluegun';
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
 import { reloadCaddy, removeProjectBlock } from '../../lib/caddy';
 import { clearEnvBridge } from '../../lib/dev-env-bridge';
-import { isProcessTreeAlive, killProcessGroup, planTermination } from '../../lib/dev-process';
+import { groupRunsInside, isProcessTreeAlive, killProcessGroup, planTermination } from '../../lib/dev-process';
 import { resolveLayout } from '../../lib/dev-project';
 import { clearSession, detectSlugConflict, isPidAlive, loadSession } from '../../lib/dev-state';
-import { hasTestSession, tearDownTestSession } from '../../lib/dev-test-session';
+import { FOREIGN_GROUP_NOTE, hasTestSession, tearDownTestSession } from '../../lib/dev-test-session';
 import { resolveDevIdentity } from '../../lib/dev-ticket';
 import { isWindows } from '../../lib/platform';
 
@@ -54,8 +54,15 @@ const DownCommand: GluegunCommand = {
           continue;
         }
         // The recorded `pnpm` wrapper can be gone while the server it started
-        // keeps the port (DEV-3153): its group is stopped all the same.
-        const note = isPidAlive(pid) ? '' : ', had exited; stopped the processes it left running';
+        // keeps the port (DEV-3153): its group is stopped all the same, but only while
+        // it still runs in this project. A stale state.json (a reboot, a killed `lt`)
+        // names a pid that can by now be the id of an unrelated group.
+        const exited = !isPidAlive(pid);
+        if (exited && !(await groupRunsInside(pid, layout.root))) {
+          stopped.push(`${name} (pid ${pid}, ${FOREIGN_GROUP_NOTE})`);
+          continue;
+        }
+        const note = exited ? ', had exited; stopped the processes it left running' : '';
         // A pid the plan refuses (1, this CLI, a system pid — i.e. a corrupted
         // state.json) is neither signalled nor offered as a copy-paste kill hint:
         // `kill -9 -1` is the broadcast that rebooted a Mac on 2026-09-23.
