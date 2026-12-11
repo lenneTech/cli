@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve as resolvePath } from 'path';
 
 import {
   detachedSpawnCommand,
@@ -407,18 +407,21 @@ describe('groupRunsInside / nestedCheckout (DEV-3153)', () => {
     await expect(
       groupRunsInside(900, '/work/acme', {
         ...options(procs),
-        exists: (path) => path === '/work/acme/.claude/worktrees/feat/.git',
+        exists: (path) => path === resolvePath('/work/acme/.claude/worktrees/feat/.git'),
       }),
     ).resolves.toBe(false);
   });
 
+  // `exists` receives platform paths (`D:\work\acme\.git` on Windows), hence `resolvePath`.
   it('nestedCheckout names the nearest .git below the root, never the root itself', () => {
     const exists = (path: string) =>
-      ['/work/acme/.git', '/work/acme/.claude/worktrees/feat/.git', '/work/acme/vendor/lib/.git'].includes(path);
+      ['/work/acme/.git', '/work/acme/.claude/worktrees/feat/.git', '/work/acme/vendor/lib/.git']
+        .map((p) => resolvePath(p))
+        .includes(path);
     expect(nestedCheckout('/work/acme/.claude/worktrees/feat/projects/api', ['/work/acme'], exists)).toBe(
-      '/work/acme/.claude/worktrees/feat',
+      resolvePath('/work/acme/.claude/worktrees/feat'),
     );
-    expect(nestedCheckout('/work/acme/vendor/lib', ['/work/acme'], exists)).toBe('/work/acme/vendor/lib');
+    expect(nestedCheckout('/work/acme/vendor/lib', ['/work/acme'], exists)).toBe(resolvePath('/work/acme/vendor/lib'));
     expect(nestedCheckout('/work/acme/projects/api', ['/work/acme'], exists)).toBeUndefined();
     expect(nestedCheckout('/work/acme', ['/work/acme'], exists)).toBeUndefined();
     expect(nestedCheckout('/elsewhere/x', ['/work/acme'], exists)).toBeUndefined();

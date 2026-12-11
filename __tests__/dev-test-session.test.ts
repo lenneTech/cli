@@ -11,7 +11,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve as resolvePath } from 'path';
 
 // Redirect side-effecting paths BEFORE importing the modules under test. vitest evaluates
 // every import before the first statement: only a hoisted block runs early enough.
@@ -792,13 +792,14 @@ describe('dev-test-session', () => {
     // A worktree inside the checkout (`.claude/worktrees/<name>`, a `.git` file at its top) or
     // a submodule is another checkout, even though its path lies under the project root.
     test('a process in a checkout nested in the project is refused', () => {
-      const exists = (path: string) => path === '/work/acme/.claude/worktrees/feat/.git';
+      // `exists` receives platform paths (`D:\work\…` on Windows), hence `resolvePath`.
+      const exists = (path: string) => path === resolvePath('/work/acme/.claude/worktrees/feat/.git');
       const cwd = '/work/acme/.claude/worktrees/feat/projects/api';
       expect(planTestPortClaim({ ...base, cwd, exists })).toEqual({
         kind: 'refuse',
         message:
           'test internal port 4500 already in use by node (pid 4242), which runs in another checkout nested in ' +
-          'this project (/work/acme/.claude/worktrees/feat) and was left running.',
+          `this project (${resolvePath('/work/acme/.claude/worktrees/feat')}) and was left running.`,
       });
       // The adopted leader is held to the same rule as the owner.
       expect(
