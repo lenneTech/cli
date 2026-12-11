@@ -16,17 +16,26 @@ stopped `lt dev test` from killing a stack kept in such a worktree (`nestedCheck
 
 - `resolveDevIdentity` (`src/lib/dev-ticket.ts`) resolves, in this order: `--ticket`, the
   `.lt-dev/ticket` marker, a linked git worktree without marker, the plain identity. A linked
-  worktree gets the id `wt-<folder>` (`deriveWorktreeId`: slugified; longer than 24 characters →
-  shortened plus a 6-digit hash) and runs through the ticket path: `<slug>-wt-<folder>.localhost`,
-  database `<base>-wt-<folder>`, own registry entry and Caddy block.
+  worktree gets the id `wt-<folder>` (`deriveWorktreeId`: slugified; longer than 24 characters, or
+  ending in `-test`, `-test-<n>`, `-local` or `-dev` → shortened plus `h` and a 6-digit hash) and
+  runs through the ticket path: `<slug>-wt-<folder>.localhost`, database `<base>-wt-<folder>`, own
+  registry entry and Caddy block. The endings are hashed because a test stack appends `-test`, a
+  shard `-test-<n>`, and `deriveTestDbName` strips `-local` / `-dev`: folder `login-test` would
+  otherwise be the test stack of folder `login`. The hash starts with a letter, so no id reads like
+  a shard. A bare `wt` is reserved as a ticket id as well.
 - Every linked worktree counts, not only `.claude/worktrees/`. Worktrees of a bare repository keep
   the plain identity (`linkedWorktreeName`).
 - Nothing is written to mark such a worktree; git decides on every call (`detectLinkedWorktree`).
 - `wt-` is reserved: `lt ticket start` refuses ticket ids that start with it (`isReservedTicketId`).
-- `lt dev up` and `lt dev test` mark the stack's registry entry `worktree: true`. Once the folder is
-  gone, `lt dev prune` and the `lt dev up` auto-prune drop the databases the entry's id scopes
+- `lt dev up` and `lt dev test` mark the stack's registry entry `worktree: true`; the test teardown
+  leaves such a record behind when the worktree has none (`worktreeRecordAfterTest`), so a worktree
+  that only ran `lt dev test` is found too. Once the folder is gone AND git no longer lists the
+  worktree (`listLiveWorktreeIds`: `git worktree remove`, or `git worktree prune` after deleting the
+  folder), `lt dev prune` and the `lt dev up` auto-prune drop the databases the entry's id scopes
   (`planWorktreeStackSweep`), and only then remove the entry and its Caddy block
-  (`removeWorktreeStackRecords`). `planRegistryPrune` leaves these entries alone.
+  (`removeWorktreeStackRecords`). A missing folder alone is no proof: with a renamed main checkout
+  or an unmounted volume the recorded path is gone while git still lists the worktree. Without a
+  worktree listing nothing is swept. `planRegistryPrune` leaves these entries alone.
 
 ## Rationale
 

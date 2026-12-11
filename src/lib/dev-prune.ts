@@ -31,13 +31,20 @@
  */
 import { execFileSync } from 'child_process';
 import { existsSync, readdirSync } from 'fs';
-import { join } from 'path';
+import { basename, join } from 'path';
 
 import type { ProjectsRegistry } from './dev-state';
 
 import { deriveTestDbName } from './dev-project';
 import { isVerifiablePath } from './dev-state';
-import { deriveTicketId, isReservedTicketId, isTicketScopedDb, listWorktrees, WORKTREE_ID_PREFIX } from './dev-ticket';
+import {
+  deriveTicketId,
+  deriveWorktreeId,
+  isReservedTicketId,
+  isTicketScopedDb,
+  listWorktrees,
+  WORKTREE_ID_PREFIX,
+} from './dev-ticket';
 
 /** Branch prefix `lt ticket start` creates worktrees on. */
 const TICKET_BRANCH_PREFIX = 'feat/';
@@ -112,7 +119,13 @@ export function collectDevPrunePlan(args: {
       projectRoot: mainRepoRoot,
     }),
     smokeTargets: planSmokeTestDbSweep({ observedDbNames, registry }),
-    worktreeStacks: planWorktreeStackSweep({ observedDbNames, projectDevDb, registry, slug }),
+    worktreeStacks: planWorktreeStackSweep({
+      liveWorktreeIds: listLiveWorktreeIds(mainRepoRoot),
+      observedDbNames,
+      projectDevDb,
+      registry,
+      slug,
+    }),
   };
 }
 
@@ -136,6 +149,20 @@ export function listLiveTicketIds(mainRepoRoot: string, registry: ProjectsRegist
     }
   }
   return [...live];
+}
+
+/**
+ * Stack ids of the linked worktrees git still knows for this repository, or null when git
+ * cannot be asked. Git keeps listing a worktree whose folder moved with a renamed main
+ * checkout or sits on an unmounted volume (it marks it `prunable`), so such a worktree
+ * counts as live; only `git worktree remove`, or `git worktree prune` after the folder was
+ * deleted, takes it off the list. The main checkout is always listed first, so an empty
+ * list means git failed.
+ */
+export function listLiveWorktreeIds(mainRepoRoot: string): null | string[] {
+  const worktrees = listWorktrees(mainRepoRoot);
+  if (worktrees.length === 0) return null;
+  return worktrees.slice(1).map((wt) => deriveWorktreeId(basename(wt.path)));
 }
 
 /**
@@ -337,29 +364,39 @@ export function planStaleShardDbSweep(args: {
  *
  * Record-based, never shape-based: a candidate is a registry entry that `lt dev up` /
  * `lt dev test` marked `worktree: true`, keyed `<slug>-wt-…`, whose path provably no
- * longer exists. Its databases are the observed names {@link isTicketScopedDb} ties to
- * that id (dev, `-test`, `-test-<n>`).
+ * longer exists AND whose worktree git no longer lists (`liveWorktreeIds`). A missing
+ * folder alone is no proof: after the main checkout was renamed, or with the worktree on
+ * an unmounted volume, the recorded path is gone while the worktree is not. Its databases
+ * are the observed names {@link isTicketScopedDb} ties to that id (dev, `-test`,
+ * `-test-<n>`).
  *
  * Fail closed, per entry: when anything about a stack is uncertain (no database listing,
- * a recorded database that is not scoped to the id, a name a live entry or a `keptDbs`
- * record protects, a name under a registered sibling's database base), the whole entry
- * stays, so its record is still there for a later run.
+ * no worktree listing, a recorded database that is not scoped to the id, a name a live
+ * entry or a `keptDbs` record protects, a name under a registered sibling's database
+ * base), the whole entry stays, so its record is still there for a later run.
  */
 export function planWorktreeStackSweep(args: {
+  liveWorktreeIds: null | string[];
   observedDbNames: null | string[];
   projectDevDb: string;
   registry: ProjectsRegistry;
   slug: string;
 }): WorktreeStackSweepPlan {
-  const { observedDbNames, projectDevDb, registry, slug } = args;
+  const { liveWorktreeIds, observedDbNames, projectDevDb, registry, slug } = args;
   const empty: WorktreeStackSweepPlan = { keys: [], targets: [] };
-  if (!observedDbNames) return empty;
+  if (!observedDbNames || !liveWorktreeIds) return empty;
+  const live = new Set(liveWorktreeIds);
+  // A kept test stack (`lt dev test --keep`) is keyed `<slug>-wt-<folder>-test[-<n>]`; it
+  // belongs to the worktree `wt-<folder>`. Worktree ids never end that way themselves
+  // (`deriveWorktreeId` hashes such names), so stripping the suffix is unambiguous.
+  const worktreeOf = (id: string): string => id.replace(/-test(?:-\d+)?$/, '');
 
   const entries = Object.entries(registry.projects);
   const dead = entries.filter(
     ([key, entry]) =>
       entry.worktree === true &&
       key.startsWith(`${slug}-${WORKTREE_ID_PREFIX}`) &&
+      !live.has(worktreeOf(key.slice(slug.length + 1))) &&
       isVerifiablePath(entry.path) &&
       !existsSync(entry.path),
   );

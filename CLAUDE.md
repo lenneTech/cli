@@ -519,22 +519,33 @@ A Claude Code worktree (`.claude/worktrees/<name>`, inside the checkout) or any 
 `git worktree` used to resolve to the main checkout's identity: same slug, registry entry,
 Caddy block and database. `lt dev up` there either aborted (`detectSlugConflict`, main stack
 running) or took the main checkout's entry over and wrote into the developer's dev database.
-`resolveDevIdentity` now gives it `wt-<folder>` (`deriveWorktreeId`: slugified, longer than 24
-characters → shortened plus a 6-digit hash) through the same `buildTicketIdentity` /
-`deriveTicketDbName` path a ticket uses (DEV-4564).
+`resolveDevIdentity` now gives it `wt-<folder>` (`deriveWorktreeId`: slugified; longer than 24
+characters, or ending in `-test`, `-test-<n>`, `-local` or `-dev` → shortened plus `h` and a
+6-digit hash) through the same `buildTicketIdentity` / `deriveTicketDbName` path a ticket uses
+(DEV-4564). The endings are hashed because the stack derivations use them: a test stack appends
+`-test`, a shard `-test-<n>`, `deriveTestDbName` strips `-local` / `-dev`. Folder `login-test`
+plainly named was the test stack of `login`, and `lt dev test` in `login` tore down, migrated
+and tested `login-test`'s dev database (found in the 1.62.0 review).
 - **Precedence:** `--ticket` > `.lt-dev/ticket` > worktree detection. `lt ticket` worktrees are
   linked worktrees too; the marker keeps them as they were.
 - **Nothing is written** to mark such a worktree; `detectLinkedWorktree` asks git on every call
   (`--git-dir` ≠ `--git-common-dir`, GIT_* hook variables stripped). So `lt ticket list` / `stop`
   never treat it as a ticket. A **bare repository**'s worktrees keep the plain identity: there is
   no main checkout, and a suffix would move the developer's everyday checkout onto an empty DB.
-- **`wt-` is reserved** for this (`isReservedTicketId`), so `lt ticket start wt-x` cannot collide.
+- **`wt-` is reserved** for this (`isReservedTicketId`), so `lt ticket start wt-x` cannot collide;
+  so is a bare `wt`, whose test stack `<slug>-wt-test` reads like one.
 - **Cleanup is record-based.** `lt dev up` / `lt dev test` mark the registry entry
-  `worktree: true`. `planWorktreeStackSweep` (run by `lt dev prune` and the `lt dev up`
-  auto-prune) drops the databases such an entry's id scopes once its folder is gone, and only
-  then `removeWorktreeStackRecords` deletes the entry and the Caddy block. `planRegistryPrune`
-  skips these entries: deleting the record first would orphan its databases for good. Anything
-  uncertain keeps the whole entry (no listing, a failed or declined drop, a protected name).
+  `worktree: true`, and the test teardown leaves a minimal record when the worktree has none
+  (`worktreeRecordAfterTest`; before, a worktree that only ran `lt dev test` lost its only record
+  and leaked its test databases). `planWorktreeStackSweep` (run by `lt dev prune` and the
+  `lt dev up` auto-prune) drops the databases such an entry's id scopes once its folder is gone
+  AND git no longer lists the worktree (`listLiveWorktreeIds`), and only then
+  `removeWorktreeStackRecords` deletes the entry and the Caddy block. A missing folder alone is
+  no proof: after the main checkout was renamed, or with the worktree on an unmounted volume, the
+  recorded path is gone and git still lists it (the first version dropped such a live worktree's
+  databases). `planRegistryPrune` skips these entries: deleting the record first would orphan
+  its databases for good. Anything uncertain keeps the whole entry (no database or worktree
+  listing, a failed or declined drop, a protected name).
 
 ### `lt dev up` self-heals legacy ports; teardown auto-discards pristine patches <!-- Added: 2026-06-16 -->
 `lt dev` / `lt ticket` commands establish their own prerequisites — the user never

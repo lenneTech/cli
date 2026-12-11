@@ -109,6 +109,7 @@ import {
   isPidAlive,
   loadRegistry,
   loadSession,
+  type ProjectsRegistryEntry,
   saveRegistry,
   saveSession,
   startTimeToRecord,
@@ -1246,10 +1247,15 @@ export async function tearDownTestSession(
 
   clearEnvBridge(layout.root, names.bridgeFile);
 
-  // Drop the registry entry so the test slug + ports are reclaimed.
+  // Drop the registry entry so the test slug + ports are reclaimed. A worktree stack keeps a
+  // record under its own slug, so `lt dev prune` still finds its test databases once the
+  // worktree is gone (`worktreeRecordAfterTest`).
   const reg = loadRegistry();
-  if (reg.projects[testIdentity.slug]) {
+  const testEntry = reg.projects[testIdentity.slug];
+  if (testEntry) {
     delete reg.projects[testIdentity.slug];
+    const record = worktreeRecordAfterTest(testEntry, reg.projects[baseIdentity.slug]);
+    if (record) reg.projects[baseIdentity.slug] = record;
     saveRegistry(reg);
   }
 
@@ -1341,6 +1347,31 @@ export function unreachableStackError(component: 'API' | 'App', url: string, log
     `Test ${component} never became reachable at ${url} — aborting before Playwright runs, ` +
       `because a suite run against a dead ${component} passes trivially and proves nothing.${where}`,
   );
+}
+
+/**
+ * The record a worktree stack keeps once its test stack is torn down, or null when there is
+ * nothing to keep: the test stack is no worktree stack, or the worktree's own record exists
+ * already (`lt dev up` wrote it). Without ports, routes, a session or a database name (an
+ * entry without an API subdomain keeps none, `normalizeRegistry`), it only tells
+ * `lt dev prune` that the stack exists: the worktree sweep (`planWorktreeStackSweep`)
+ * finds databases through such a record alone, scoped by the stack id, so a worktree that
+ * only ever ran `lt dev test` would otherwise leave its test databases behind for good
+ * (DEV-4564).
+ */
+export function worktreeRecordAfterTest(
+  testEntry: ProjectsRegistryEntry,
+  existing: ProjectsRegistryEntry | undefined,
+  now: Date = new Date(),
+): null | ProjectsRegistryEntry {
+  if (testEntry.worktree !== true || existing) return null;
+  return {
+    internalPorts: {},
+    lastUsedAt: now.toISOString(),
+    path: testEntry.path,
+    subdomains: {},
+    worktree: true,
+  };
 }
 
 /** The first built App entry of {@link testAppEntryCandidates} that exists in `appDir`. */

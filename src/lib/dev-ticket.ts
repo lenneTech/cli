@@ -22,7 +22,7 @@ import { execFileSync } from 'child_process';
 import { createHash } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { basename, dirname, join, relative, resolve } from 'path';
+import { basename, dirname, join, relative, resolve, sep } from 'path';
 
 import { buildIdentity, buildTicketIdentity, DevIdentity, slugify } from './dev-identity';
 import { pickPackageManager } from './dev-package-manager';
@@ -66,6 +66,16 @@ export const WORKTREE_ID_PREFIX = 'wt-';
  * any common slug length.
  */
 const WORKTREE_NAME_MAX = 24;
+
+/**
+ * Endings the stack derivations treat as their own suffix: a test stack appends `-test`,
+ * a shard `-test-<n>`, and `deriveTestDbName` strips `-local` / `-dev` before appending
+ * `-test`. A worktree id with such an ending would coincide with another stack: folder
+ * `login-test` with the test stack of folder `login` (and `lt dev test` in `login` would
+ * tear down, migrate, seed and test `login-test`'s dev database), `login-local`'s test
+ * database with `login`'s. {@link deriveWorktreeId} hashes such names instead.
+ */
+const DERIVED_STACK_SUFFIX = /(?:^|-)(?:dev|local|test(?:-\d+)?)$/;
 
 /** The base ref a ticket branch is created from, and how it was found. */
 export interface BaseRefResolution {
@@ -277,15 +287,21 @@ export function deriveTicketId(name: string, asOverride?: string): string {
  *
  *   "agent-a1b2c3"     → "wt-agent-a1b2c3"
  *   "Fix Login_Flow"   → "wt-fix-login-flow"
- *   a name longer than {@link WORKTREE_NAME_MAX} → its first characters plus a
- *   6-digit hash of the full name, so two long names never share a stack
+ *   a name longer than {@link WORKTREE_NAME_MAX}, or one ending in `-test`,
+ *   `-test-<n>`, `-local` or `-dev` (see {@link DERIVED_STACK_SUFFIX})
+ *                      → its first characters plus `h` and a 6-digit hash of the full
+ *                        name, so two such names never share a stack
  *
- * The `wt-` prefix keeps it apart from every ticket id (see {@link isReservedTicketId}).
+ * The hash starts with a letter, so a hashed id never ends in `-test-<digits>`, the name
+ * of a shard. The `wt-` prefix keeps it apart from every ticket id (see
+ * {@link isReservedTicketId}).
  */
 export function deriveWorktreeId(folderName: string): string {
   const slug = slugify(folderName);
-  if (slug && slug.length <= WORKTREE_NAME_MAX) return `${WORKTREE_ID_PREFIX}${slug}`;
-  const hash = createHash('sha256').update(folderName).digest('hex').slice(0, 6);
+  if (slug && slug.length <= WORKTREE_NAME_MAX && !DERIVED_STACK_SUFFIX.test(slug)) {
+    return `${WORKTREE_ID_PREFIX}${slug}`;
+  }
+  const hash = `h${createHash('sha256').update(folderName).digest('hex').slice(0, 6)}`;
   const head = slug.slice(0, WORKTREE_NAME_MAX - hash.length - 1).replace(/-+$/, '');
   return head ? `${WORKTREE_ID_PREFIX}${head}-${hash}` : `${WORKTREE_ID_PREFIX}${hash}`;
 }
@@ -471,8 +487,13 @@ export function installWorktreeDeps(dir: string): void {
 export function isReservedTicketId(id: string): boolean {
   const normalised = id.trim().toLowerCase();
   // `wt-` names the stacks of worktrees without a ticket (see `deriveWorktreeId`):
-  // a ticket of that name would share their slug, registry entry and database.
-  return RESERVED_TICKET_IDS.has(normalised) || normalised.startsWith(WORKTREE_ID_PREFIX);
+  // a ticket of that name would share their slug, registry entry and database. A bare
+  // `wt` is refused too: its test stack `<slug>-wt-test` reads like a worktree stack.
+  return (
+    RESERVED_TICKET_IDS.has(normalised) ||
+    normalised === WORKTREE_ID_PREFIX.slice(0, -1) ||
+    normalised.startsWith(WORKTREE_ID_PREFIX)
+  );
 }
 
 /**
@@ -538,11 +559,21 @@ export function keepDbFlag(options: Record<string, unknown> = {}): KeepDbFlag {
  * has no main checkout at all, so giving its worktrees stacks of their own would move
  * the developer's everyday checkout onto a new, empty database; they keep the plain
  * identity they always had.
+ *
+ * `pathApi` is the host's `path` in production; tests pass `path.win32` to check what
+ * Windows sees on any host: git prints `C:/…` with forward slashes, and a drive letter or
+ * directory may differ only in case (`C:\Repo` and `c:\repo` are one directory there).
  */
-export function linkedWorktreeName(info: LinkedWorktreeGitInfo): null | string {
+export function linkedWorktreeName(
+  info: LinkedWorktreeGitInfo,
+  pathApi: { basename(p: string): string; resolve(...p: string[]): string; sep: string } = { basename, resolve, sep },
+): null | string {
   if (info.mainIsBare) return null;
-  if (resolve(info.gitDir) === resolve(info.commonDir)) return null;
-  return basename(info.toplevel) || null;
+  const gitDir = pathApi.resolve(info.gitDir);
+  const commonDir = pathApi.resolve(info.commonDir);
+  const same = pathApi.sep === '\\' ? gitDir.toLowerCase() === commonDir.toLowerCase() : gitDir === commonDir;
+  if (same) return null;
+  return pathApi.basename(info.toplevel) || null;
 }
 
 /**
