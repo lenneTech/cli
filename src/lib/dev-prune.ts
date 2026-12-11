@@ -37,7 +37,7 @@ import type { ProjectsRegistry } from './dev-state';
 
 import { deriveTestDbName } from './dev-project';
 import { isVerifiablePath } from './dev-state';
-import { deriveTicketId, isReservedTicketId, isTicketScopedDb, listWorktrees } from './dev-ticket';
+import { deriveTicketId, isReservedTicketId, isTicketScopedDb, listWorktrees, WORKTREE_ID_PREFIX } from './dev-ticket';
 
 /** Branch prefix `lt ticket start` creates worktrees on. */
 const TICKET_BRANCH_PREFIX = 'feat/';
@@ -62,6 +62,8 @@ export interface DevPrunePlan {
   shardTargets: string[];
   /** Orphaned smoke-test databases (global — the smoke-test slug is a reserved convention). */
   smokeTargets: string[];
+  /** Stacks of worktrees of THIS project whose folder is gone. */
+  worktreeStacks: WorktreeStackSweepPlan;
 }
 
 export interface OrphanSweepPlan {
@@ -69,6 +71,14 @@ export interface OrphanSweepPlan {
   orphanIds: string[];
   /** Excluded although orphaned: recorded as kept (`lt ticket stop --keep-db`) or registry-referenced. */
   protected: string[];
+  /** Databases to drop. */
+  targets: string[];
+}
+
+/** What the worktree-stack sweep removes (see {@link planWorktreeStackSweep}). */
+export interface WorktreeStackSweepPlan {
+  /** Registry keys whose record goes once their databases are dropped. */
+  keys: string[];
   /** Databases to drop. */
   targets: string[];
 }
@@ -102,6 +112,7 @@ export function collectDevPrunePlan(args: {
       projectRoot: mainRepoRoot,
     }),
     smokeTargets: planSmokeTestDbSweep({ observedDbNames, registry }),
+    worktreeStacks: planWorktreeStackSweep({ observedDbNames, projectDevDb, registry, slug }),
   };
 }
 
@@ -227,6 +238,9 @@ export function planOrphanTicketDbSweep(args: {
 export function planRegistryPrune(registry: ProjectsRegistry): string[] {
   return (
     Object.entries(registry.projects)
+      // A worktree stack's entry is the only record of the databases it created. It goes
+      // together with them, in its own project's worktree sweep (planWorktreeStackSweep).
+      .filter(([, entry]) => entry.worktree !== true)
       // A relative stored path is not evidence of anything: `existsSync` resolves
       // it against the current process's cwd, so a perfectly live project reads as
       // gone from any other directory — and pruning it reclaims its slug and its
@@ -315,6 +329,109 @@ export function planStaleShardDbSweep(args: {
   }
   const shardPattern = new RegExp(`^${escapeRegExp(`${deriveTestDbName(projectDevDb)}-`)}\\d+$`);
   return observedDbNames.filter((name) => shardPattern.test(name));
+}
+
+/**
+ * Plan the sweep of the stacks of THIS project's worktrees whose folder is gone
+ * (DEV-4564). Pure — no side effects.
+ *
+ * Record-based, never shape-based: a candidate is a registry entry that `lt dev up` /
+ * `lt dev test` marked `worktree: true`, keyed `<slug>-wt-…`, whose path provably no
+ * longer exists. Its databases are the observed names {@link isTicketScopedDb} ties to
+ * that id (dev, `-test`, `-test-<n>`).
+ *
+ * Fail closed, per entry: when anything about a stack is uncertain (no database listing,
+ * a recorded database that is not scoped to the id, a name a live entry or a `keptDbs`
+ * record protects, a name under a registered sibling's database base), the whole entry
+ * stays, so its record is still there for a later run.
+ */
+export function planWorktreeStackSweep(args: {
+  observedDbNames: null | string[];
+  projectDevDb: string;
+  registry: ProjectsRegistry;
+  slug: string;
+}): WorktreeStackSweepPlan {
+  const { observedDbNames, projectDevDb, registry, slug } = args;
+  const empty: WorktreeStackSweepPlan = { keys: [], targets: [] };
+  if (!observedDbNames) return empty;
+
+  const entries = Object.entries(registry.projects);
+  const dead = entries.filter(
+    ([key, entry]) =>
+      entry.worktree === true &&
+      key.startsWith(`${slug}-${WORKTREE_ID_PREFIX}`) &&
+      isVerifiablePath(entry.path) &&
+      !existsSync(entry.path),
+  );
+  if (dead.length === 0) return empty;
+  const deadKeys = new Set(dead.map(([key]) => key));
+
+  const protectedNames = new Set<string>();
+  for (const [key, entry] of entries) {
+    for (const kept of entry.keptDbs ?? []) protectedNames.add(kept);
+    if (deadKeys.has(key) || !entry.dbName) continue;
+    protectedNames.add(entry.dbName);
+    protectedNames.add(deriveTestDbName(entry.dbName));
+  }
+  // Same sibling shield as the orphan sweep: a registered project whose database base
+  // extends ours owns every name under that base. Worktree stacks of our own are not
+  // siblings (a live one is protected above by its dbName).
+  const base = projectDevDb.replace(/-(local|dev)$/i, '');
+  const siblingBases = entries
+    .filter(([key, entry]) => !deadKeys.has(key) && entry.worktree !== true)
+    .map(([, entry]) => entry.dbName?.replace(/-(local|dev)$/i, ''))
+    .filter((b): b is string => Boolean(b) && b !== base && b.startsWith(`${base}-`));
+
+  const keys: string[] = [];
+  const targets: string[] = [];
+  for (const [key, entry] of dead) {
+    const id = key.slice(slug.length + 1);
+    if (entry.dbName && !isTicketScopedDb(entry.dbName, id, projectDevDb)) continue;
+    const names = observedDbNames.filter((name) => isTicketScopedDb(name, id, projectDevDb));
+    const uncertain = names.some(
+      (name) => protectedNames.has(name) || siblingBases.some((sb) => name === sb || name.startsWith(`${sb}-`)),
+    );
+    if (uncertain) continue;
+    keys.push(key);
+    targets.push(...names);
+  }
+  return { keys, targets: [...new Set(targets)] };
+}
+
+/**
+ * Remove the records of worktree stacks once their databases are gone: the registry
+ * entry, under the registry lock, and the stack's Caddy block. Re-checks each entry
+ * inside the lock: a folder that exists again (the worktree was re-created) keeps it.
+ * The caller reloads Caddy when `blocksRemoved` is above zero.
+ */
+export async function removeWorktreeStackRecords(
+  keys: string[],
+  deps: {
+    loadRegistry: () => ProjectsRegistry;
+    removeBlock: (slug: string) => boolean;
+    saveRegistry: (registry: ProjectsRegistry) => void;
+    withLock: <T>(fn: () => Promise<T> | T) => Promise<T>;
+  },
+): Promise<{ blocksRemoved: number; removed: string[] }> {
+  if (keys.length === 0) return { blocksRemoved: 0, removed: [] };
+  const removed = await deps.withLock(() => {
+    const registry = deps.loadRegistry();
+    const gone: string[] = [];
+    for (const key of keys) {
+      const entry = registry.projects[key];
+      if (entry?.worktree === true && isVerifiablePath(entry.path) && !existsSync(entry.path)) {
+        delete registry.projects[key];
+        gone.push(key);
+      }
+    }
+    if (gone.length > 0) deps.saveRegistry(registry);
+    return gone;
+  });
+  let blocksRemoved = 0;
+  for (const key of removed) {
+    if (deps.removeBlock(key)) blocksRemoved += 1;
+  }
+  return { blocksRemoved, removed };
 }
 
 function escapeRegExp(value: string): string {

@@ -76,6 +76,8 @@ export interface BringUpOptions {
   devDbName?: string;
   shardIndex?: number;
   skipBuild?: boolean;
+  /** The stack belongs to a worktree without a ticket: its registry entry is marked for `lt dev prune` (DEV-4564). */
+  worktree?: boolean;
 }
 
 /** Injection points for {@link missingChromiumLibraries}. */
@@ -431,7 +433,7 @@ export async function bringUpTestSession(
   log: TestSessionLogger,
   opts: BringUpOptions = {},
 ): Promise<TestSessionContext> {
-  const { devDbName, shardIndex, skipBuild } = opts;
+  const { devDbName, shardIndex, skipBuild, worktree } = opts;
   const names = testStackNames(shardIndex);
   const { dbName, testIdentity } = resolveTestSession(layout, baseIdentity, shardIndex, devDbName);
 
@@ -530,6 +532,7 @@ export async function bringUpTestSession(
       lastUsedAt: new Date().toISOString(),
       path: layout.root,
       subdomains: subdomainMap,
+      ...(worktree ? { worktree: true as const } : {}),
     };
     saveRegistry(reg);
   });
@@ -996,7 +999,7 @@ export async function runShardedTestSession(
   layout: DevProjectLayout,
   baseIdentity: DevIdentity,
   log: TestSessionLogger,
-  opts: { devDbName?: string; forwarded: string[]; pm: PackageManagerCommand; total: number },
+  opts: { devDbName?: string; forwarded: string[]; pm: PackageManagerCommand; total: number; worktree?: boolean },
 ): Promise<number> {
   ensurePlaywrightBrowsers(layout.appDir as string, opts.pm, log.info, log.warn);
   const total = Math.max(2, Math.floor(opts.total));
@@ -1010,6 +1013,7 @@ export async function runShardedTestSession(
       devDbName: opts.devDbName,
       shardIndex: index,
       skipBuild: index > 1,
+      worktree: opts.worktree,
     });
     contexts.push({ ctx, index });
   }

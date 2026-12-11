@@ -114,11 +114,14 @@ const StatusCommand: GluegunCommand = {
 
     const layout = resolveLayout(filesystem.cwd(), filesystem);
     // Ticket-aware: a ticket worktree reports its OWN suffixed stack.
-    const { identity, ticket } = resolveDevIdentity(layout, { ticket: parameters.options.ticket });
+    const { identity, ticket, worktree } = resolveDevIdentity(layout, { ticket: parameters.options.ticket });
     const entry = reg.projects[identity.slug];
 
     info('');
-    info(colors.bold(`lt dev status: ${identity.slug}`) + (ticket ? colors.dim(` (ticket ${ticket})`) : ''));
+    info(
+      colors.bold(`lt dev status: ${identity.slug}`) +
+        (ticket ? colors.dim(worktree ? ` (worktree stack ${ticket})` : ` (ticket ${ticket})`) : ''),
+    );
     info(colors.dim('─'.repeat(60)));
 
     if (!entry) {

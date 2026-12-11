@@ -1,9 +1,10 @@
 import { GluegunCommand } from 'gluegun';
 
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
+import { reloadCaddy, removeProjectBlock } from '../../lib/caddy';
 import { buildIdentity } from '../../lib/dev-identity';
 import { deriveDbName, resolveLayout } from '../../lib/dev-project';
-import { collectDevPrunePlan } from '../../lib/dev-prune';
+import { collectDevPrunePlan, removeWorktreeStackRecords } from '../../lib/dev-prune';
 import {
   describeSqlFailure,
   displaySqlUrl,
@@ -33,9 +34,12 @@ import { isNonInteractive } from '../../lib/workspace-integration';
  *      ephemeral by convention. Leftovers (e.g. a blocked drop during the run's
  *      cleanup) would be REUSED by the next run's stack and leak state between
  *      test runs — swept here whenever no live smoke-test run is registered.
- *   4. DEAD REGISTRY ENTRIES (all projects): path no longer exists → the entry and
- *      its reserved ports are reclaimed. Databases of dead MAIN projects are NEVER
- *      dropped (a deleted folder is not consent to destroy data).
+ *   4. STACKS OF DELETED WORKTREES of this project (DEV-4564): registry entries marked
+ *      `worktree: true` whose folder is gone. Their databases are dropped first, then
+ *      the entry and its Caddy block go; anything uncertain keeps the record.
+ *   5. DEAD REGISTRY ENTRIES (all projects, worktree stacks excepted): path no longer
+ *      exists → the entry and its reserved ports are reclaimed. Databases of dead MAIN
+ *      projects are NEVER dropped (a deleted folder is not consent to destroy data).
  *
  * `lt dev up` runs the same collection automatically (opt out with --no-prune), so
  * restarting an environment always cleans up after its predecessors.
@@ -84,7 +88,9 @@ const PruneCommand: GluegunCommand = {
       slug,
     });
 
-    const dbTargets = [...new Set([...plan.orphan.targets, ...plan.shardTargets, ...plan.smokeTargets])];
+    const dbTargets = [
+      ...new Set([...plan.orphan.targets, ...plan.shardTargets, ...plan.smokeTargets, ...plan.worktreeStacks.targets]),
+    ];
 
     // The same sweep on the project's own SQL server (PostgreSQL / MySQL / MariaDB). Same guards on
     // the names; `sqlRemovalTargets` additionally keeps the database the configuration names.
@@ -103,12 +109,29 @@ const PruneCommand: GluegunCommand = {
     const sqlTargets =
       sqlSource && sqlPlan
         ? sqlRemovalTargets(sqlSource, [
-            ...new Set([...sqlPlan.orphan.targets, ...sqlPlan.shardTargets, ...sqlPlan.smokeTargets]),
+            ...new Set([
+              ...sqlPlan.orphan.targets,
+              ...sqlPlan.shardTargets,
+              ...sqlPlan.smokeTargets,
+              ...sqlPlan.worktreeStacks.targets,
+            ]),
           ]).targets
         : [];
+    // Stacks of deleted worktrees (DEV-4564): their record goes only together with their
+    // databases, so on a SQL project both listings have to vouch for it.
+    const worktreeKeys = sqlSource
+      ? sqlPlan
+        ? plan.worktreeStacks.keys.filter((key) => sqlPlan.worktreeStacks.keys.includes(key))
+        : []
+      : plan.worktreeStacks.keys;
     const sqlLabel = sqlSource ? sqlDriverLabel(sqlSource.driver) : '';
 
-    if (dbTargets.length === 0 && sqlTargets.length === 0 && plan.registryPrune.length === 0) {
+    if (
+      dbTargets.length === 0 &&
+      sqlTargets.length === 0 &&
+      plan.registryPrune.length === 0 &&
+      worktreeKeys.length === 0
+    ) {
       success(
         'Nothing to prune — no orphaned ticket DBs, no stale shard DBs, no smoke-test DBs, no dead registry entries.',
       );
@@ -138,6 +161,11 @@ const PruneCommand: GluegunCommand = {
     if (plan.orphan.protected.length > 0) {
       info(colors.dim(`Kept (recorded via --keep-db or still referenced): ${plan.orphan.protected.join(', ')}`));
     }
+    if (worktreeKeys.length > 0) {
+      info(colors.bold('Stacks of deleted worktrees (folder gone — databases, Caddy block and entry removed):'));
+      worktreeKeys.forEach((key) => info(colors.dim(`  • ${key}`)));
+      plan.worktreeStacks.targets.forEach((db) => info(colors.dim(`      db ${db}`)));
+    }
     if (plan.registryPrune.length > 0) {
       info(colors.bold('Dead registry entries (path gone — entry + ports reclaimed, databases untouched):'));
       plan.registryPrune.forEach((key) => info(colors.dim(`  • ${key}`)));
@@ -166,8 +194,13 @@ const PruneCommand: GluegunCommand = {
       }
     }
 
+    // A worktree stack's record goes only once its databases are provably gone: not when
+    // the user kept them, not when a drop failed.
+    let worktreeRecordsMayGo =
+      confirmedDbTargets.length === dbTargets.length && confirmedSqlTargets.length === sqlTargets.length;
     if (confirmedDbTargets.length > 0) {
       const { dropped, reason } = dropDatabases(confirmedDbTargets, undefined, [mainLayout.apiDir, mainRepoRoot]);
+      if (reason) worktreeRecordsMayGo = false;
       dropped.forEach((db) => info(colors.dim(`  dropped db ${db}`)));
       if (reason === 'no-mongosh') {
         warning('  mongosh is not installed — the databases were NOT dropped.');
@@ -179,9 +212,32 @@ const PruneCommand: GluegunCommand = {
       const { dropped, failure } = dropSqlDatabases(sqlSource, confirmedSqlTargets, sqlDriverPaths);
       dropped.forEach((db) => info(colors.dim(`  dropped ${sqlLabel} db ${db}`)));
       if (failure) {
+        worktreeRecordsMayGo = false;
         const where = { display: displaySqlUrl(sqlSource.url), driver: sqlSource.driver };
         warning(`  ${sqlLabel}: not every database was dropped — ${describeSqlFailure(failure, where)}`);
       }
+    }
+
+    if (worktreeKeys.length > 0 && worktreeRecordsMayGo) {
+      try {
+        const { blocksRemoved, removed } = await removeWorktreeStackRecords(worktreeKeys, {
+          loadRegistry,
+          removeBlock: removeProjectBlock,
+          saveRegistry,
+          withLock: withRegistryLock,
+        });
+        if (blocksRemoved > 0) {
+          const reload = await reloadCaddy();
+          if (!reload.ok && !reload.foreign) warning(`  Caddy reload failed: ${reload.stderr.split('\n')[0]}`);
+        }
+        if (removed.length > 0) {
+          info(colors.dim(`  removed the stack of ${removed.length} deleted worktree(s): ${removed.join(', ')}`));
+        }
+      } catch (e) {
+        error(`  registry update failed: ${(e as Error).message}`);
+      }
+    } else if (worktreeKeys.length > 0) {
+      info(colors.dim('  kept the records of the deleted worktrees, so a later run can still drop their databases.'));
     }
 
     if (plan.registryPrune.length > 0) {

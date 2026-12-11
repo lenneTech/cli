@@ -125,6 +125,14 @@ export interface ProjectsRegistryEntry {
   path: string;
   /** Subdomain hostnames (`<sub> → <hostname>.localhost`). */
   subdomains: Record<string, string>;
+  /**
+   * Set on the stacks of a git worktree without a ticket (`<slug>-wt-<folder>`, DEV-4564),
+   * the dev stack and its `lt dev test` stack alike. Once the worktree folder is gone,
+   * `lt dev prune` drops the databases this entry names and then removes the entry and
+   * its Caddy block (`planWorktreeStackSweep`); the plain dead-entry prune leaves it alone,
+   * so the record survives until its databases are gone.
+   */
+  worktree?: true;
 }
 
 /**

@@ -19,9 +19,10 @@
  * can delegate the actual bring-up/-down to the normal `lt dev` commands.
  */
 import { execFileSync } from 'child_process';
+import { createHash } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { basename, dirname, join, relative } from 'path';
+import { basename, dirname, join, relative, resolve } from 'path';
 
 import { buildIdentity, buildTicketIdentity, DevIdentity, slugify } from './dev-identity';
 import { pickPackageManager } from './dev-package-manager';
@@ -52,6 +53,19 @@ const MONGOSH_TIMEOUT_MS = 10_000;
  * environments created before this guard.
  */
 const RESERVED_TICKET_IDS = new Set(['ci', 'dev', 'e2e', 'local', 'prod', 'production', 'staging', 'test']);
+
+/**
+ * Prefix of the stack id of a worktree without a ticket (`<slug>-wt-<folder>`, DEV-4564).
+ * `lt ticket start` refuses ticket ids that start with it, so the two never share a stack.
+ */
+export const WORKTREE_ID_PREFIX = 'wt-';
+
+/**
+ * Longest folder part of a worktree stack id. Keeps `wt-<folder>` at 27 characters, so
+ * `<slug>-wt-<folder>-test-<n>` stays a valid hostname label (63) and database name for
+ * any common slug length.
+ */
+const WORKTREE_NAME_MAX = 24;
 
 /** The base ref a ticket branch is created from, and how it was found. */
 export interface BaseRefResolution {
@@ -96,14 +110,31 @@ export interface KeepDbFlag {
   strayValue: null | string;
 }
 
+/** What git reports about a checkout, as {@link linkedWorktreeName} reads it. */
+export interface LinkedWorktreeGitInfo {
+  /** The shared `.git` of all worktrees (`git rev-parse --git-common-dir`). */
+  commonDir: string;
+  /** This checkout's own git dir (`git rev-parse --git-dir`). */
+  gitDir: string;
+  /** True when the main worktree is a bare repository (`git worktree list` marks it `bare`). */
+  mainIsBare: boolean;
+  /** This checkout's top-level directory (`git rev-parse --show-toplevel`). */
+  toplevel: string;
+}
+
 /** The resolved dev identity for a root — ticket-aware. */
 export interface ResolvedDevIdentity {
-  /** Database name (`<base>-<id>` for a ticket, else the project dev DB). */
+  /** Database name (`<base>-<id>` for a ticket or worktree stack, else the project dev DB). */
   dbName: string;
-  /** Suffixed identity for a ticket worktree, else the plain project identity. */
+  /** Suffixed identity for a ticket or worktree stack, else the plain project identity. */
   identity: DevIdentity;
-  /** The ticket id when this root is a ticket worktree, else null. */
+  /**
+   * The stack id when this root runs an isolated stack: the ticket id of a ticket
+   * worktree, or `wt-<folder>` of any other linked worktree. Null for the main checkout.
+   */
   ticket: null | string;
+  /** True when the id came from the worktree detection, not from a ticket. */
+  worktree: boolean;
 }
 
 /** Which databases a `lt ticket stop` may drop, and which it refused (see {@link planTicketDbDrop}). */
@@ -239,6 +270,63 @@ export function deriveTicketId(name: string, asOverride?: string): string {
   const ticketMatch = trimmed.match(/^[A-Za-z][A-Za-z0-9]*-(\d+)$/);
   if (ticketMatch) return ticketMatch[1];
   return slugify(trimmed);
+}
+
+/**
+ * Stack id of a worktree without a ticket, from its folder name (DEV-4564).
+ *
+ *   "agent-a1b2c3"     → "wt-agent-a1b2c3"
+ *   "Fix Login_Flow"   → "wt-fix-login-flow"
+ *   a name longer than {@link WORKTREE_NAME_MAX} → its first characters plus a
+ *   6-digit hash of the full name, so two long names never share a stack
+ *
+ * The `wt-` prefix keeps it apart from every ticket id (see {@link isReservedTicketId}).
+ */
+export function deriveWorktreeId(folderName: string): string {
+  const slug = slugify(folderName);
+  if (slug && slug.length <= WORKTREE_NAME_MAX) return `${WORKTREE_ID_PREFIX}${slug}`;
+  const hash = createHash('sha256').update(folderName).digest('hex').slice(0, 6);
+  const head = slug.slice(0, WORKTREE_NAME_MAX - hash.length - 1).replace(/-+$/, '');
+  return head ? `${WORKTREE_ID_PREFIX}${head}-${hash}` : `${WORKTREE_ID_PREFIX}${hash}`;
+}
+
+/**
+ * The folder name of the linked git worktree `root` lies in, or null for a main
+ * checkout, a worktree of a bare repository, and a directory outside git.
+ *
+ * Asks git with the hook variables removed: a `GIT_DIR` a parent process exported
+ * would otherwise make every directory look like that one repository.
+ */
+export function detectLinkedWorktree(root: string): null | string {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !['GIT_COMMON_DIR', 'GIT_DIR', 'GIT_WORK_TREE'].includes(key)),
+  );
+  const run = (args: string[]): string =>
+    execFileSync('git', ['-C', root, ...args], {
+      encoding: 'utf8',
+      env,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 10_000,
+    });
+  try {
+    const [gitDir, commonDir, toplevel] = run([
+      'rev-parse',
+      '--path-format=absolute',
+      '--git-dir',
+      '--git-common-dir',
+      '--show-toplevel',
+    ])
+      .split(/\r?\n/)
+      .map((line) => line.trim());
+    if (!gitDir || !commonDir || !toplevel) return null;
+    if (sameRealPath(gitDir, commonDir)) return null;
+    // `git worktree list` names the main worktree first; a bare repository marks it `bare`.
+    const mainBlock = run(['worktree', 'list', '--porcelain']).split(/\r?\n\r?\n/)[0] ?? '';
+    const mainIsBare = mainBlock.split(/\r?\n/).some((line) => line.trim() === 'bare');
+    return linkedWorktreeName({ commonDir, gitDir, mainIsBare, toplevel });
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -381,7 +469,10 @@ export function installWorktreeDeps(dir: string): void {
  * the collision cannot be created in the first place.
  */
 export function isReservedTicketId(id: string): boolean {
-  return RESERVED_TICKET_IDS.has(id.trim().toLowerCase());
+  const normalised = id.trim().toLowerCase();
+  // `wt-` names the stacks of worktrees without a ticket (see `deriveWorktreeId`):
+  // a ticket of that name would share their slug, registry entry and database.
+  return RESERVED_TICKET_IDS.has(normalised) || normalised.startsWith(WORKTREE_ID_PREFIX);
 }
 
 /**
@@ -439,6 +530,19 @@ export function keepDbFlag(options: Record<string, unknown> = {}): KeepDbFlag {
   // yargs-parser swallowed. Hand it back rather than silently losing it.
   const affirmative = raw === true || ['1', 'true', 'yes'].includes(String(raw).toLowerCase());
   return { keep: true, strayValue: affirmative ? null : String(raw) };
+}
+
+/**
+ * The folder name of a linked worktree, or null when git describes a main checkout
+ * (own git dir is the shared one) or a worktree of a bare repository. A bare setup
+ * has no main checkout at all, so giving its worktrees stacks of their own would move
+ * the developer's everyday checkout onto a new, empty database; they keep the plain
+ * identity they always had.
+ */
+export function linkedWorktreeName(info: LinkedWorktreeGitInfo): null | string {
+  if (info.mainIsBare) return null;
+  if (resolve(info.gitDir) === resolve(info.commonDir)) return null;
+  return basename(info.toplevel) || null;
 }
 
 /**
@@ -647,26 +751,50 @@ export function resolveBaseRef(repoDir: string, explicit?: string): BaseRefResol
 /**
  * Resolve the dev identity + DB name for a project root, ticket-aware.
  *
- * Order of precedence for the ticket id:
+ * Order of precedence for the stack id:
  *   1. an explicit `--ticket <name>` option (raw → {@link deriveTicketId}),
  *   2. the `.lt-dev/ticket` marker in the worktree (already an id),
- *   3. none → the plain project identity (base dev stack).
+ *   3. a linked git worktree without a marker (a Claude Code worktree under
+ *      `.claude/worktrees/<name>`, or one made by hand or by another tool) →
+ *      `wt-<folder>` ({@link deriveWorktreeId}), so it no longer shares the main
+ *      checkout's slug, registry entry, Caddy block and database (DEV-4564),
+ *   4. none → the plain project identity (base dev stack).
+ *
+ * The marker wins over 3 because `lt ticket` worktrees are linked worktrees too.
+ * Nothing is written for 3: the identity follows from git on every call, so
+ * `lt ticket list` / `lt ticket stop` never mistake such a worktree for a ticket.
  *
  * Used by `lt dev up / down / test / status` so all of them treat a ticket
  * worktree identically without duplicating the suffix logic.
+ * @param detectWorktree - Injectable for tests; defaults to asking git
  */
-export function resolveDevIdentity(layout: DevProjectLayout, options?: { ticket?: unknown }): ResolvedDevIdentity {
+export function resolveDevIdentity(
+  layout: DevProjectLayout,
+  options?: { ticket?: unknown },
+  detectWorktree: (root: string) => null | string = detectLinkedWorktree,
+): ResolvedDevIdentity {
   const base = buildIdentity(layout.root);
   const baseDb = deriveDbName(layout.apiDir, base.slug);
 
   const flag = typeof options?.ticket === 'string' && options.ticket.trim() ? deriveTicketId(options.ticket) : null;
   const ticket = flag ?? readTicketMarker(layout.root);
+  if (ticket) {
+    return {
+      dbName: deriveTicketDbName(baseDb, ticket),
+      identity: buildTicketIdentity(base, ticket),
+      ticket,
+      worktree: false,
+    };
+  }
 
-  if (!ticket) return { dbName: baseDb, identity: base, ticket: null };
+  const worktreeName = detectWorktree(layout.root);
+  if (!worktreeName) return { dbName: baseDb, identity: base, ticket: null, worktree: false };
+  const id = deriveWorktreeId(worktreeName);
   return {
-    dbName: deriveTicketDbName(baseDb, ticket),
-    identity: buildTicketIdentity(base, ticket),
-    ticket,
+    dbName: deriveTicketDbName(baseDb, id),
+    identity: buildTicketIdentity(base, id),
+    ticket: id,
+    worktree: true,
   };
 }
 

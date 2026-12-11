@@ -3,7 +3,14 @@ import { GluegunCommand } from 'gluegun';
 import { join } from 'path';
 
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
-import { caddyAvailable, CaddyRoute, healCaddyfile, reloadCaddy, upsertProjectBlock } from '../../lib/caddy';
+import {
+  caddyAvailable,
+  CaddyRoute,
+  healCaddyfile,
+  reloadCaddy,
+  removeProjectBlock,
+  upsertProjectBlock,
+} from '../../lib/caddy';
 import { CommandHelp } from '../../lib/command-help';
 import { isApiCompiledRequested, startCompiledApi } from '../../lib/dev-api-launch';
 import { caddyGateOutcome, ensureLtDevCaddy, printCaddyGate } from '../../lib/dev-caddy-gate';
@@ -23,7 +30,7 @@ import {
   terminateProcessGroup,
 } from '../../lib/dev-process';
 import { deriveDbName, resolveLayout } from '../../lib/dev-project';
-import { collectDevPrunePlan } from '../../lib/dev-prune';
+import { collectDevPrunePlan, removeWorktreeStackRecords } from '../../lib/dev-prune';
 import { caddyRestartCommand, resolveCaddyBin } from '../../lib/dev-service';
 import {
   describeSqlFailure,
@@ -188,8 +195,10 @@ const UpCommand: GluegunCommand = {
     // Ticket-aware: in a `lt ticket` worktree (tagged by a `.lt-dev/ticket`
     // marker) — or with an explicit `--ticket <name>` — the slug / URLs / DB are
     // suffixed so the stack is fully isolated from the base dev session and every
-    // other ticket. Without a ticket this is the plain project identity.
-    const { dbName, identity, ticket } = resolveDevIdentity(layout, { ticket: parameters.options.ticket });
+    // other ticket. Any other linked git worktree (a Claude Code worktree under
+    // `.claude/worktrees/<name>`) gets `<slug>-wt-<folder>` the same way (DEV-4564).
+    // The main checkout keeps the plain project identity.
+    const { dbName, identity, ticket, worktree } = resolveDevIdentity(layout, { ticket: parameters.options.ticket });
 
     // `--api-compiled`: run the API compiled (`node dist`) instead of ts-node.
     // Trades hot reload for stability — ts-node intermittently dies under browser
@@ -254,7 +263,9 @@ const UpCommand: GluegunCommand = {
         if (ticket) {
           info(
             colors.dim(
-              '  (worktree config self-healed — auto-discarded on `lt ticket stop`, or commit it to migrate the project)',
+              worktree
+                ? '  (worktree config self-healed — commit it to migrate the project, or discard it before you commit)'
+                : '  (worktree config self-healed — auto-discarded on `lt ticket stop`, or commit it to migrate the project)',
             ),
           );
         }
@@ -362,6 +373,8 @@ const UpCommand: GluegunCommand = {
           lastUsedAt: new Date().toISOString(),
           path: layout.root,
           subdomains: subdomainMap,
+          // A worktree stack's entry records its databases for `lt dev prune` (DEV-4564).
+          ...(worktree ? { worktree: true as const } : {}),
         };
         saveRegistry(reg);
       });
@@ -531,7 +544,10 @@ const UpCommand: GluegunCommand = {
     }
 
     info('');
-    info(colors.bold(`Starting "${identity.slug}"`) + (ticket ? colors.dim(` (ticket ${ticket})`) : ''));
+    info(
+      colors.bold(`Starting "${identity.slug}"`) +
+        (ticket ? colors.dim(worktree ? ` (worktree stack ${ticket})` : ` (ticket ${ticket})`) : ''),
+    );
     if (identity.subdomains.app) info(`  app: https://${identity.subdomains.app.hostname}  →  127.0.0.1:${appPort}`);
     if (identity.subdomains.api)
       info(
@@ -763,13 +779,23 @@ const UpCommand: GluegunCommand = {
           projectDevDb: deriveDbName(mainLayout.apiDir, baseSlug),
           slug: baseSlug,
         });
-        const dbTargets = [...new Set([...plan.orphan.targets, ...plan.shardTargets, ...plan.smokeTargets])];
+        const dbTargets = [
+          ...new Set([
+            ...plan.orphan.targets,
+            ...plan.shardTargets,
+            ...plan.smokeTargets,
+            ...plan.worktreeStacks.targets,
+          ]),
+        ];
+        // A worktree stack's record goes only once its databases are provably gone.
+        let worktreeDropsFailed = false;
         if (dbTargets.length > 0) {
           const { dropped, reason } = dropDatabases(dbTargets, undefined, [mainLayout.apiDir, mainRepoRoot]);
           if (dropped.length > 0) {
             info(colors.dim(`Pruned ${dropped.length} orphaned test/ticket database(s): ${dropped.join(', ')}`));
           }
           if (reason) {
+            worktreeDropsFailed = true;
             info(
               colors.dim(
                 `(prune incomplete — ${reason === 'no-mongosh' ? 'mongosh missing' : 'MongoDB unreachable'}; run \`lt dev prune\` later)`,
@@ -782,6 +808,8 @@ const UpCommand: GluegunCommand = {
         const sqlSource = localSqlSource(mainLayout.apiDir, process.env);
         const sqlDriverPaths = [mainLayout.apiDir, mainRepoRoot];
         const sqlObserved = sqlSource ? listSqlDatabaseNames(sqlSource, sqlDriverPaths) : null;
+        // Without a SQL listing nothing is certain about the SQL side of a worktree stack.
+        let worktreeKeys = sqlSource && !sqlObserved ? [] : plan.worktreeStacks.keys;
         if (sqlSource && sqlObserved) {
           const sqlPlan = collectDevPrunePlan({
             loadRegistry,
@@ -790,8 +818,14 @@ const UpCommand: GluegunCommand = {
             projectDevDb: deriveDbName(mainLayout.apiDir, baseSlug),
             slug: baseSlug,
           });
+          worktreeKeys = worktreeKeys.filter((key) => sqlPlan.worktreeStacks.keys.includes(key));
           const { targets } = sqlRemovalTargets(sqlSource, [
-            ...new Set([...sqlPlan.orphan.targets, ...sqlPlan.shardTargets, ...sqlPlan.smokeTargets]),
+            ...new Set([
+              ...sqlPlan.orphan.targets,
+              ...sqlPlan.shardTargets,
+              ...sqlPlan.smokeTargets,
+              ...sqlPlan.worktreeStacks.targets,
+            ]),
           ]);
           if (targets.length > 0) {
             const { dropped, failure } = dropSqlDatabases(sqlSource, targets, sqlDriverPaths);
@@ -799,6 +833,7 @@ const UpCommand: GluegunCommand = {
               info(colors.dim(`Pruned ${dropped.length} orphaned test/ticket SQL database(s): ${dropped.join(', ')}`));
             }
             if (failure) {
+              worktreeDropsFailed = true;
               const where = { display: displaySqlUrl(sqlSource.url), driver: sqlSource.driver };
               info(
                 colors.dim(
@@ -806,6 +841,20 @@ const UpCommand: GluegunCommand = {
                 ),
               );
             }
+          }
+        }
+        // Stacks of deleted worktrees (DEV-4564): their databases are gone now, so their
+        // registry entry and Caddy block follow.
+        if (!worktreeDropsFailed && worktreeKeys.length > 0) {
+          const { blocksRemoved, removed } = await removeWorktreeStackRecords(worktreeKeys, {
+            loadRegistry,
+            removeBlock: removeProjectBlock,
+            saveRegistry,
+            withLock: withRegistryLock,
+          });
+          if (blocksRemoved > 0) await reloadCaddy();
+          if (removed.length > 0) {
+            info(colors.dim(`Pruned the stack of ${removed.length} deleted worktree(s): ${removed.join(', ')}`));
           }
         }
         if (plan.registryPrune.length > 0) {

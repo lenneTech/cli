@@ -66,8 +66,9 @@ const TestCommand: GluegunCommand = {
 
     // Ticket-aware: a ticket worktree tests its OWN isolated stack + DB
     // (`<slug>-<id>-test`), so resolve the ticket identity + pass the ticket dev
-    // DB so the test DB is derived per ticket (never shared between tickets).
-    const { dbName: devDbName, identity } = resolveDevIdentity(layout, { ticket: parameters.options.ticket });
+    // DB so the test DB is derived per ticket (never shared between tickets). Any
+    // other linked worktree does the same under `<slug>-wt-<folder>` (DEV-4564).
+    const { dbName: devDbName, identity, worktree } = resolveDevIdentity(layout, { ticket: parameters.options.ticket });
     const log: TestSessionLogger = { dim: colors.dim, info, warn: warning };
 
     // Sub-command: `lt dev test down` — tear the test stack(s) down + exit.
@@ -184,6 +185,7 @@ const TestCommand: GluegunCommand = {
           forwarded,
           pm: shardPm,
           total: shardTotal,
+          worktree,
         });
       } catch (e) {
         error(`Failed to run sharded E2E: ${(e as Error).message}`);
@@ -222,7 +224,7 @@ const TestCommand: GluegunCommand = {
 
     let exitCode: null | number = 1;
     try {
-      const ctx = await bringUpTestSession(layout, identity, log, { devDbName });
+      const ctx = await bringUpTestSession(layout, identity, log, { devDbName, worktree });
 
       const env: NodeJS.ProcessEnv = buildTestRunnerEnv({
         apiLogPath: ctx.apiLogPath,

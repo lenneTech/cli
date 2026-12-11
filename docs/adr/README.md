@@ -80,4 +80,5 @@ state, or a feature that follows an existing decision.
 | [042](042-generated-projects-and-the-windows-setup-use-the-pnpm-major.md) | 2026-11-26 | Generated projects and the Windows setup use the pnpm major lt-monorepo pins (pnpm 11); pnpm 12 is not adopted while Smart App Control blocks its native binaries | accepted |
 | [043](043-lt-dev-test-seeds-the-test-database-only-through-the-api-s.md) | 2026-11-30 | lt dev test seeds the test database only through the API's seed:test script, never through a plain seed script | accepted |
 | [044](044-lt-deployment-create-refuses-an-api-on-sql-the-turboops.md) | 2026-11-30 | lt deployment create refuses an API on SQL; the TurboOps deployment runs MongoDB only | accepted |
+| [045](045-a-git-worktree-without-a-ticket-gets-an-lt-dev-stack-of-its.md) | 2026-12-11 | A git worktree without a ticket gets an lt dev stack of its own, named wt-<folder>, and lt dev prune removes it with its databases | accepted |
 <!-- adr-index:end -->

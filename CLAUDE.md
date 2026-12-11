@@ -298,7 +298,7 @@ ports. Developers and Claude Code never see the internal ports.
 
 | Concern | File | Notes |
 |---|---|---|
-| Identity (slug + subdomains) | `src/lib/dev-identity.ts` | `projectSlug` reads `package.json` "name" (scope stripped, slugified); `buildIdentity` enumerates `projects/api`/`projects/app` (monorepo) or detects `config.env.ts`/`nuxt.config.ts` (standalone). |
+| Identity (slug + subdomains) | `src/lib/dev-identity.ts` | `projectSlug` reads `package.json` "name" (scope stripped, slugified); `buildIdentity` enumerates `projects/api`/`projects/app` (monorepo) or detects `config.env.ts`/`nuxt.config.ts` (standalone). `dev-ticket.ts#resolveDevIdentity` suffixes it: `--ticket` > `.lt-dev/ticket` marker > a linked git worktree without marker (`<slug>-wt-<folder>`, DEV-4564, see the Gotcha "A worktree without a ticket gets a stack of its own") > the plain identity. |
 | ENV builder | `src/lib/dev-env.ts` | Single source of truth for `BASE_URL`, `APP_URL`, `NUXT_API_URL`, `NUXT_PUBLIC_*`, their Angular counterparts `NG_API_URL` / `NG_PUBLIC_*` (same values, set for every app; `NG_PUBLIC_STORAGE_PREFIX` has no Nuxt counterpart since 1.60.0, because nothing in the Nuxt stack reads `NUXT_PUBLIC_STORAGE_PREFIX`), `NUXT_SESSION_PASSWORD`, `NSC__MONGOOSE__URI`, `DATABASE_URL`, and — API only, from the optional `databases` input — `NSC__DATABASE__URL` / `NSC__DATABASE__OWNER_URL`. `databases.mongo: false` (an API on SQL alone) suppresses `NSC__MONGOOSE__URI`; a SQL project (`sql` or `sqlProblem`) gets no `DATABASE_URL`. **Always URLs, never bare ports.** `NUXT_PUBLIC_API_PROXY=false` because Caddy + cookie-domain make vite-proxy obsolete. `NUXT_SESSION_PASSWORD` resolves shell export → the app's own `.env` (via the optional `appDir` input) → a fallback derived as `HMAC-SHA256(machine salt, 'lt-dev:session:<slug>')`, 32 hex chars; the salt lives at `~/.lenneTech/dev-session-salt` (0600, override `LT_DEV_SESSION_SALT_PATH`). Bind addresses are forced to loopback, over any shell value: `HOST` / `NITRO_HOST` for both components, plus `BIND_ADDRESS` / `NSC__HOSTNAME` for the API, see the Gotcha "Caddy's loopback guard does not cover the internal ports". |
 | SQL databases (nest-server 12.1+) | `src/lib/dev-sql.ts` + `src/templates/dev-sql/runner.cjs` | Projects on PostgreSQL / MySQL / MariaDB. `detectDatabaseSetup` reads the SQL URL in the API's own precedence (shell → API `.env` → `database` literal in `config.env.ts`, from the AST) — never from a `pg`/`mysql2` dependency. `planStackDatabases` derives the stack's URLs (only the database path changes; the base dev stack keeps the configured database, tickets/test stacks get `dbName`), refuses a non-local host, a name PostgreSQL would truncate (>63) and a stack name equal to the configured database. `ensureSqlDatabase` creates it as the owner role and grants the app role (`CONNECT` / row privileges); `listSqlDatabaseNames` / `dropSqlDatabases` serve `lt ticket stop`, `lt dev prune` and the `lt dev up` sweep, behind `localSqlSource` (local servers only) and `sqlRemovalTargets` (never the configured database, re-checked inside `dropSqlDatabases`). The runner is a plain `.cjs` started with `process.execPath`, loads the PROJECT's driver, takes every value from env, quotes identifiers and passes accounts as parameters. Real-server check: `__tests__/dev-sql-e2e.manual.ts`. Registry entries of SQL projects carry credential-free `dbUrls` (`registryDbUrls`). |
 | Registry + session state | `src/lib/dev-state.ts` | Central registry `~/.lenneTech/projects.json` (override via `LT_DEV_REGISTRY_PATH`); per-project session at `<root>/.lt-dev/state.json`. Atomic writes; PID validation gate via `isValidPid` / `isPidAlive`. |
@@ -513,6 +513,28 @@ The fallback resolves the basename via the **main git worktree**
 `imo-2314-2314`. `isUnmodifiedTemplateName` + `UNMODIFIED_TEMPLATE_NAMES` live in
 `dev-identity.ts` (re-exported from `package-name.ts` for back-compat) to avoid an
 import cycle.
+
+### A worktree without a ticket gets a stack of its own <!-- Added: 2026-12-11 -->
+A Claude Code worktree (`.claude/worktrees/<name>`, inside the checkout) or any other linked
+`git worktree` used to resolve to the main checkout's identity: same slug, registry entry,
+Caddy block and database. `lt dev up` there either aborted (`detectSlugConflict`, main stack
+running) or took the main checkout's entry over and wrote into the developer's dev database.
+`resolveDevIdentity` now gives it `wt-<folder>` (`deriveWorktreeId`: slugified, longer than 24
+characters → shortened plus a 6-digit hash) through the same `buildTicketIdentity` /
+`deriveTicketDbName` path a ticket uses (DEV-4564).
+- **Precedence:** `--ticket` > `.lt-dev/ticket` > worktree detection. `lt ticket` worktrees are
+  linked worktrees too; the marker keeps them as they were.
+- **Nothing is written** to mark such a worktree; `detectLinkedWorktree` asks git on every call
+  (`--git-dir` ≠ `--git-common-dir`, GIT_* hook variables stripped). So `lt ticket list` / `stop`
+  never treat it as a ticket. A **bare repository**'s worktrees keep the plain identity: there is
+  no main checkout, and a suffix would move the developer's everyday checkout onto an empty DB.
+- **`wt-` is reserved** for this (`isReservedTicketId`), so `lt ticket start wt-x` cannot collide.
+- **Cleanup is record-based.** `lt dev up` / `lt dev test` mark the registry entry
+  `worktree: true`. `planWorktreeStackSweep` (run by `lt dev prune` and the `lt dev up`
+  auto-prune) drops the databases such an entry's id scopes once its folder is gone, and only
+  then `removeWorktreeStackRecords` deletes the entry and the Caddy block. `planRegistryPrune`
+  skips these entries: deleting the record first would orphan its databases for good. Anything
+  uncertain keeps the whole entry (no listing, a failed or declined drop, a protected name).
 
 ### `lt dev up` self-heals legacy ports; teardown auto-discards pristine patches <!-- Added: 2026-06-16 -->
 `lt dev` / `lt ticket` commands establish their own prerequisites — the user never

@@ -473,6 +473,8 @@ Start API + App behind Caddy. Allocates internal ports (4000+), spawns processes
 
 A running stack answers only requests from this machine: every site block in `~/.lenneTech/Caddyfile` aborts connections from other addresses (`@lt_remote not remote_ip 127.0.0.0/8 ::1` + `abort @lt_remote`). Caddy itself still listens on all interfaces, because macOS lets an unprivileged process bind ports below 1024 only on the wildcard address. `lt dev up` rewrites the project's block, also when the stack is already running, and removes the `default_bind 127.0.0.1 [::1]` that CLI 1.51.0/1.51.1 wrote: with it, Caddy could not bind port 443 on macOS and every reload failed. If Caddy did not even start because of that line (after a reboot, for example), `lt dev up`, `lt dev test` and `lt dev tunnel` repair the file first and wait for the service to restart Caddy.
 
+**Worktrees:** in a git worktree without a ticket marker (a Claude Code worktree under `.claude/worktrees/<name>`, or one made with `git worktree add`), the stack runs as `<slug>-wt-<folder>`: own URLs (`<slug>-wt-<folder>.localhost`), own registry entry and Caddy block, own database (`<base>-wt-<folder>`, empty at the start), so it runs next to the main checkout instead of sharing its stack. Folder names longer than 24 characters are shortened and get a short hash. The main checkout, `lt ticket` worktrees (the marker wins) and worktrees of a bare repository keep their identity. `lt dev down`, `lt dev status` and `lt dev test` resolve the same identity; the CLAUDE.md URL block is not written in such a worktree, so its URLs never reach a commit.
+
 **Usage:**
 ```bash
 lt dev up
@@ -624,15 +626,16 @@ lt dev prune --dry-run   # show the plan, change nothing
 lt dev prune --noConfirm # documented default without a prompt
 ```
 
-Collects three classes of orphans:
+Collects four classes of orphans:
 
 1. **Orphaned ticket databases** of the current project — `<base>-<id>` (+`-test`, `-test-<n>`) whose ticket has neither a live worktree nor a live registry entry. Ticket ids come from this repo's own `feat/*` branches (the durable record `lt ticket stop` keeps), never from name shapes — so sibling projects sharing a name prefix are safe. Databases recorded via `lt ticket stop --keep-db` are never touched.
 2. **Stale shard test databases** (`<base>-test-<n>` from `lt dev test --shard`) when no test session is running.
-3. **Dead registry entries** (any project) — the recorded path no longer exists, so the entry and its reserved internal ports are reclaimed. Databases of dead MAIN projects are never dropped (a deleted folder is not consent to destroy data).
+3. **Stacks of deleted worktrees** of the current project — the registry entries `lt dev up` / `lt dev test` marked as worktree stacks (`<slug>-wt-<folder>`) whose folder is gone. Their databases (`<base>-wt-<folder>`, `-test`, `-test-<n>`) are dropped first; only then do the entry and its Caddy block go. Anything uncertain (no database listing, a drop that failed, a name a kept or live record protects) keeps the record for a later run.
+4. **Dead registry entries** (any project, worktree stacks excepted) — the recorded path no longer exists, so the entry and its reserved internal ports are reclaimed. Databases of dead MAIN projects are never dropped (a deleted folder is not consent to destroy data).
 
 `lt dev up` runs the same collection automatically after a successful start (opt out with `--no-prune`), so restarting an environment always cleans up after its predecessors. Database access uses `mongosh` when available and falls back to the project's own `mongodb` driver otherwise — a machine without mongosh no longer silently skips every drop.
 
-A project on PostgreSQL / MySQL / MariaDB gets the same sweep on its own SQL server (local servers only, through the API's `pg` / `mysql2`). Classes 1 and 2 apply there under the same guards, and the database the API's configuration names is never removed.
+A project on PostgreSQL / MySQL / MariaDB gets the same sweep on its own SQL server (local servers only, through the API's `pg` / `mysql2`). Classes 1 to 3 apply there under the same guards, and the database the API's configuration names is never removed.
 
 ---
 
