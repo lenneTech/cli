@@ -28,7 +28,7 @@ import { reloadCaddy } from '../src/lib/caddy';
 import { DevIdentity } from '../src/lib/dev-identity';
 import { probePorts, runChildInherit, spawnDetached } from '../src/lib/dev-process';
 import { DevProjectLayout } from '../src/lib/dev-project';
-import { TEST_SESSION_FILE } from '../src/lib/dev-state';
+import { processStartTime, TEST_SESSION_FILE } from '../src/lib/dev-state';
 import { bringUpTestSession, tearDownTestSession, TestSessionLogger } from '../src/lib/dev-test-session';
 import { isAlive, spawnAdoptedLeader, spawnOrphanedGroup } from './support/orphaned-group';
 
@@ -126,6 +126,25 @@ describe('bringUpTestSession — a run that ends during the App build (DEV-3153)
     expect(duringBuild).toEqual({ api: apiPid });
 
     // What `lt dev test` runs in its `finally` and its signal handler.
+    await tearDownTestSession(layout, identity, silentLog, { silent: true });
+    expect(isAlive(apiPid)).toBe(false);
+  });
+
+  // The start time is what lets a later teardown tell this API from a process that got its pid
+  // after a reboot. Read off the real process, so the teardown below stops it on that proof.
+  itPosix('records when the API started next to its pid, and the teardown stops it on that proof', async () => {
+    runChildInheritMock.mockImplementation(async (_bin, _args, opts) => {
+      if (opts.cwd === layout.appDir) throw new Error('interrupted');
+      return 0;
+    });
+
+    await expect(bringUpTestSession(layout, identity, silentLog)).rejects.toThrow('interrupted');
+
+    const apiPid = started[0];
+    const { pidStarts } = JSON.parse(readFileSync(sessionFile(), 'utf8'));
+    expect(pidStarts).toEqual({ api: expect.any(String) });
+    expect(pidStarts.api).toBe(processStartTime(apiPid));
+
     await tearDownTestSession(layout, identity, silentLog, { silent: true });
     expect(isAlive(apiPid)).toBe(false);
   });

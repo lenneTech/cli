@@ -27,7 +27,7 @@ import { request as httpsRequest } from 'https';
 import { Socket } from 'net';
 import { dirname, join, resolve } from 'path';
 
-import { isPidAlive, isValidPid } from './dev-state';
+import { type DevSessionState, isPidAlive, isValidPid, processStartTime } from './dev-state';
 import { isWindows, spawnCmd, spawnCmdSync } from './platform';
 import { isPathInside } from './safe-paths';
 
@@ -124,6 +124,30 @@ export interface ProcessOriginOptions extends ProcessCwdOptions {
   readFile?: (path: string) => string;
 }
 
+/**
+ * What {@link checkRecordedPid} established about a pid read from a session file.
+ *
+ * - `legacy`: no start time recorded (a CLI before the field, or Windows): the checks from before apply.
+ * - `not-running`: no process has the pid. Whether a group it led still runs as ours is for the group
+ *   checks (`isProcessTreeAlive`, `groupRunsInside`) to decide, as before.
+ * - `same`: the process with the pid started at the recorded time, so it is the one `lt dev` started.
+ * - `stale`: the pid now names another process (`reused`), or that cannot be ruled out
+ *   (`unverifiable`: its start cannot be read now, or could not be when it was recorded).
+ */
+export type RecordedPidCheck =
+  | { kind: 'legacy' }
+  | { kind: 'not-running' }
+  | { kind: 'same' }
+  | { kind: 'stale'; reason: 'reused' | 'unverifiable' };
+
+/** Injection points for {@link checkRecordedPid} / {@link dropStalePids}. */
+export interface RecordedPidOptions {
+  /** Default: `isPidAlive`. */
+  isAlive?: (pid: number) => boolean;
+  /** Default: `processStartTime`. */
+  startTime?: (pid: number) => string | undefined;
+}
+
 export interface RotateResult {
   /** Path the previous log was moved to (only set when `rotated`). */
   archivePath?: string;
@@ -145,6 +169,13 @@ export interface SpawnOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
   logFile: string;
+}
+
+/** A session pid {@link dropStalePids} took out, with the note that says why it was left running. */
+export interface StalePid {
+  name: 'api' | 'app';
+  note: string;
+  pid: number;
 }
 
 /**
@@ -175,6 +206,35 @@ export type TerminationPlan =
   | { kind: 'group'; target: SignalTarget }
   | { kind: 'refuse'; reason: string }
   | { kind: 'taskkill'; target: SignalTarget };
+
+/** How `lt dev` reports a recorded pid that now names a process that started later. */
+export const REUSED_PID_NOTE = 'already dead; its pid now belongs to another process, left running';
+
+/** How `lt dev` reports a recorded pid whose process cannot be proven to be the one it started. */
+export const UNVERIFIED_PID_NOTE = 'cannot be confirmed as the process lt dev started, left running';
+
+/**
+ * Whether a pid read from a session file still names the process `lt dev` started, judged by the
+ * start time recorded next to it (`DevSessionState.pidStarts`). The pid is a number the OS hands
+ * out again once its process has ended, after a reboot or a crash, and a signal to it then reaches
+ * whatever got it: a browser, an editor, and its whole process group.
+ * @param pid - The recorded pid
+ * @param recorded - Its recorded start: text, `null` (could not be read), or `undefined` (none recorded)
+ */
+export function checkRecordedPid(
+  pid: number,
+  recorded: null | string | undefined,
+  options: RecordedPidOptions = {},
+): RecordedPidCheck {
+  if (recorded === undefined) return { kind: 'legacy' };
+  const isAlive = options.isAlive ?? isPidAlive;
+  if (!isAlive(pid)) return { kind: 'not-running' };
+  const live = recorded === null ? undefined : (options.startTime ?? processStartTime)(pid);
+  if (live !== undefined && live === recorded) return { kind: 'same' };
+  // A process that exits while its start is read leaves an unreadable start, not another process.
+  if (live === undefined && !isAlive(pid)) return { kind: 'not-running' };
+  return { kind: 'stale', reason: live === undefined ? 'unverifiable' : 'reused' };
+}
 
 /**
  * How a detached child is actually launched on this platform.
@@ -227,6 +287,33 @@ export function detachedSpawnCommand(
   if (platform === 'win32') return { args: ['-e', windowsTrampoline(), '--', cmd, ...args], command: nodePath };
   const raiseFdLimit = 'ulimit -n 65536 2>/dev/null || ulimit -n 10240 2>/dev/null || true';
   return { args: ['-c', `${raiseFdLimit}; exec "$0" "$@"`, cmd, ...args], command: '/bin/sh' };
+}
+
+/**
+ * The session without the pids that {@link checkRecordedPid} found `stale`, and those pids with
+ * their notes. Asked before anything signals a recorded pid or its group, or decides on one
+ * (`lt dev down`, the `lt dev test` teardown, `lt dev up`): such a pid is never signalled, and
+ * it leaves the session with its start time. Every other pid stays for the checks from before.
+ * The given session is not changed.
+ */
+export function dropStalePids(
+  session: DevSessionState | null,
+  options: RecordedPidOptions = {},
+): { session: DevSessionState | null; stale: StalePid[] } {
+  if (!session) return { session, stale: [] };
+  const pids = { ...session.pids };
+  const pidStarts = { ...session.pidStarts };
+  const stale: StalePid[] = [];
+  for (const name of ['api', 'app'] as const) {
+    const pid = pids[name];
+    if (pid === undefined) continue;
+    const check = checkRecordedPid(pid, pidStarts[name], options);
+    if (check.kind !== 'stale') continue;
+    stale.push({ name, note: check.reason === 'reused' ? REUSED_PID_NOTE : UNVERIFIED_PID_NOTE, pid });
+    delete pids[name];
+    delete pidStarts[name];
+  }
+  return { session: { ...session, pids, pidStarts }, stale };
 }
 
 /**

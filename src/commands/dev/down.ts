@@ -3,7 +3,13 @@ import { GluegunCommand } from 'gluegun';
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
 import { reloadCaddy, removeProjectBlock } from '../../lib/caddy';
 import { clearEnvBridge } from '../../lib/dev-env-bridge';
-import { groupRunsInside, isProcessTreeAlive, killProcessGroup, planTermination } from '../../lib/dev-process';
+import {
+  dropStalePids,
+  groupRunsInside,
+  isProcessTreeAlive,
+  killProcessGroup,
+  planTermination,
+} from '../../lib/dev-process';
 import { resolveLayout } from '../../lib/dev-project';
 import { clearSession, detectSlugConflict, isPidAlive, loadSession } from '../../lib/dev-state';
 import { FOREIGN_GROUP_NOTE, hasTestSession, tearDownTestSession } from '../../lib/dev-test-session';
@@ -24,6 +30,9 @@ import { isWindows } from '../../lib/platform';
  * - Either way the pid and its process group are verified gone afterwards; a
  *   survivor is reported, never listed as stopped. A recorded pid that already
  *   exited does not end the check while its group still runs (DEV-3153).
+ * - A recorded pid is signalled only while the process with that pid started at
+ *   the time recorded next to it (`dropStalePids`); otherwise the OS has handed
+ *   the number to another process, which is left running and named.
  * - The Caddy block is removed and `caddy reload` is invoked, so the
  *   subdomain stops resolving immediately.
  */
@@ -43,9 +52,12 @@ const DownCommand: GluegunCommand = {
     // Ticket-aware: in a ticket worktree the slug / Caddy block / test stack are
     // suffixed (`<slug>-<id>`), so resolve the same identity `up` used.
     const { identity } = resolveDevIdentity(layout, { ticket: parameters.options.ticket });
-    const session = loadSession(layout.root);
+    // A recorded pid whose process started at another time than recorded, or whose start
+    // cannot be read, names another process by now (a reboot, a crash): it is left running,
+    // dropped with the session, and named. Every other pid goes through the checks below.
+    const { session, stale } = dropStalePids(loadSession(layout.root));
 
-    const stopped: string[] = [];
+    const stopped: string[] = stale.map(({ name, note, pid }) => `${name} (pid ${pid}, ${note})`);
     if (session) {
       for (const [name, pid] of Object.entries(session.pids) as [string, number | undefined][]) {
         if (!pid) continue;

@@ -15,7 +15,13 @@ import { describeLog, diagnoseLog } from '../../lib/dev-log-tail';
 import { pickPackageManager } from '../../lib/dev-package-manager';
 import { addToGitignore, agentDocFiles, autoPatch, patchClaudeMd } from '../../lib/dev-patches';
 import { privilegedPortProblem } from '../../lib/dev-privileged-ports';
-import { killProcessGroup, probePorts, spawnDetached, terminateProcessGroup } from '../../lib/dev-process';
+import {
+  dropStalePids,
+  killProcessGroup,
+  probePorts,
+  spawnDetached,
+  terminateProcessGroup,
+} from '../../lib/dev-process';
 import { deriveDbName, resolveLayout } from '../../lib/dev-project';
 import { collectDevPrunePlan } from '../../lib/dev-prune';
 import { caddyRestartCommand, resolveCaddyBin } from '../../lib/dev-service';
@@ -35,12 +41,14 @@ import {
   classifyComponentHealth,
   type ComponentHealth,
   detectSlugConflict,
+  type DevSessionState,
   healthAfterStackPortMove,
   loadRegistry,
   loadSession,
   planStackPorts,
   saveRegistry,
   saveSession,
+  startTimeToRecord,
   STARTUP_GRACE_MS,
   takenInternalPorts,
   withRegistryLock,
@@ -287,7 +295,11 @@ const UpCommand: GluegunCommand = {
     // is deliberately deferred until AFTER port allocation: a recorded wrapper
     // PID being alive is NOT proof a component serves (a crashed ts-node leaves
     // nodemon alive), so we probe the actual internal ports once we know them.
-    const existingSession = loadSession(layout.root);
+    // A recorded pid the OS has handed to another process since (a reboot, a crash) is dropped
+    // here, before anything decides on it (`dropStalePids`): alive with its port free, it read as
+    // a crashed component, and the restart below stopped its whole process group.
+    const { session: existingSession, stale: stalePids } = dropStalePids(loadSession(layout.root));
+    for (const { name, note, pid } of stalePids) info(colors.dim(`${name} (pid ${pid}, ${note})`));
 
     // Allocate internal ports (reuse existing if registered), verify they are
     // free, AND reserve them in the registry — all ATOMICALLY under a cross-
@@ -544,6 +556,8 @@ const UpCommand: GluegunCommand = {
     });
 
     const pids: { api?: number; app?: number } = {};
+    // When each one started: what lets a later `lt dev down` tell it from a process that got its pid since.
+    const pidStarts: NonNullable<DevSessionState['pidStarts']> = {};
     const rotationNotes: string[] = [];
     const started: string[] = [];
     const kept: string[] = [];
@@ -577,6 +591,7 @@ const UpCommand: GluegunCommand = {
     if (hasApi && layout.apiDir && apiPort) {
       if (isKeepable(apiHealth)) {
         pids.api = existingSession?.pids.api;
+        pidStarts.api = existingSession?.pidStarts?.api;
         kept.push('api');
         // `--api-compiled` only takes effect when the API (re)starts; a running or
         // still-booting API is kept as-is (force-restarting it would contradict the
@@ -608,6 +623,7 @@ const UpCommand: GluegunCommand = {
             });
         if (apiResult) {
           pids.api = apiResult.pid;
+          pidStarts.api = startTimeToRecord(apiResult.pid);
           started.push('api');
           if (apiResult.rotated.rotated && apiResult.rotated.archivePath !== undefined) {
             rotationNotes.push(
@@ -620,6 +636,7 @@ const UpCommand: GluegunCommand = {
     if (hasApp && layout.appDir && appPort) {
       if (isKeepable(appHealth)) {
         pids.app = existingSession?.pids.app;
+        pidStarts.app = existingSession?.pidStarts?.app;
         kept.push('app');
       } else {
         await reclaimPort(existingSession?.pids.app, appPort, appHealth ?? 'dead');
@@ -632,6 +649,7 @@ const UpCommand: GluegunCommand = {
         });
         if (appResult) {
           pids.app = appResult.pid;
+          pidStarts.app = startTimeToRecord(appResult.pid);
           started.push('app');
           if (appResult.rotated.rotated && appResult.rotated.archivePath !== undefined) {
             rotationNotes.push(
@@ -655,7 +673,7 @@ const UpCommand: GluegunCommand = {
     //     grace window indefinitely.
     const startedAt =
       started.length > 0 ? new Date().toISOString() : (existingSession?.startedAt ?? new Date().toISOString());
-    saveSession(layout.root, { pids, startedAt });
+    saveSession(layout.root, { pids, pidStarts, startedAt });
 
     // "Started" only once a fresh component listens (DEV-4130). Watching the pids for
     // 3 s missed an API that died later in its start (`migrate:up` after ts-node had

@@ -10,6 +10,7 @@
  *
  * Both files are JSON, atomically written, and schema-versioned.
  */
+import { spawnSync } from 'child_process';
 import {
   closeSync,
   existsSync,
@@ -71,7 +72,26 @@ export interface ComponentPresence {
 /** Per-project session state (PIDs of detached processes). */
 export interface DevSessionState {
   pids: { api?: number; app?: number };
+  /**
+   * When each recorded process started ({@link startTimeToRecord}, read right after the spawn).
+   * A pid names a process only until it ends; after a reboot or a crash the OS hands the number
+   * to another one, a browser or an editor. This is the proof a signal needs that the pid still
+   * names the process `lt dev` started (`dev-process.ts#dropStalePids`). `null`: recorded, but
+   * the start could not be read, so the pid alone proves nothing. Absent: written by a CLI before
+   * this field, or on Windows, where it is not read; the checks from before apply.
+   */
+  pidStarts?: { api?: null | string; app?: null | string };
   startedAt: string;
+}
+
+/** Injection points for {@link processStartTime}, so every branch is assertable from any host. */
+export interface ProcessStartOptions {
+  /** Default: `process.platform`. */
+  platform?: NodeJS.Platform;
+  /** Default: `fs.readFileSync(path, 'utf8')`. */
+  readFile?: (path: string) => string;
+  /** Default: run the command and return its stdout, or null when it could not run. */
+  run?: (command: string, args: string[], env: NodeJS.ProcessEnv) => null | string;
 }
 
 /** Central registry stored at `~/.lenneTech/projects.json`. */
@@ -385,7 +405,15 @@ export function loadSession(root: string, sessionFile: string = SESSION_FILE): D
       const pids: { api?: number; app?: number } = {};
       if (isValidPid(parsed.pids.api)) pids.api = parsed.pids.api;
       if (isValidPid(parsed.pids.app)) pids.app = parsed.pids.app;
-      return { pids, startedAt: parsed.startedAt };
+      // A start time belongs to its pid: kept only next to one, and only as written (text or null).
+      const pidStarts: NonNullable<DevSessionState['pidStarts']> = {};
+      for (const name of ['api', 'app'] as const) {
+        const start = parsed.pidStarts?.[name];
+        if (pids[name] !== undefined && (typeof start === 'string' || start === null)) pidStarts[name] = start;
+      }
+      return Object.keys(pidStarts).length > 0
+        ? { pids, pidStarts, startedAt: parsed.startedAt }
+        : { pids, startedAt: parsed.startedAt };
     }
   } catch {
     /* fall through */
@@ -450,6 +478,44 @@ export function planStackPorts(opts: {
 }
 
 /**
+ * When the process with this pid started, as the OS reports it, or `undefined` when that cannot be
+ * read: no such process, no tool, and always on Windows, which is never asked (like
+ * `processCwd` / `processOrigin`). Opaque text, only ever compared with another reading.
+ *
+ * - Linux: the boot id and field 22 of `/proc/<pid>/stat` (clock ticks after boot). Neither moves
+ *   when the clock is set, and the boot id tells two boots apart.
+ * - Elsewhere (macOS, a Linux without readable procfs): `ps -o lstart= -p <pid>`, in the C locale
+ *   and UTC because its text follows both (a German macOS prints `Fr. 11 Dez. 21:10:24 2026`).
+ *   One-second resolution is enough: a pid is handed out again only after its process has ended.
+ */
+export function processStartTime(pid: number, options: ProcessStartOptions = {}): string | undefined {
+  const platform = options.platform ?? process.platform;
+  if (!isValidPid(pid) || platform === 'win32') return undefined;
+  if (platform === 'linux') {
+    try {
+      const read = options.readFile ?? ((path: string) => readFileSync(path, 'utf8'));
+      const stat = read(`/proc/${pid}/stat`);
+      // The command name sits in parentheses and may contain some itself; after the last `)` the
+      // fields count from 3 (state), so starttime, field 22, is the 20th.
+      const ticks = stat
+        .slice(stat.lastIndexOf(')') + 1)
+        .trim()
+        .split(/\s+/)[19];
+      const bootId = read('/proc/sys/kernel/random/boot_id').trim();
+      if (bootId && ticks && /^\d+$/.test(ticks)) return `${bootId}/${ticks}`;
+    } catch {
+      // No procfs, or the process is gone: ps below has the last word.
+    }
+  }
+  const out = (options.run ?? stdoutOf)('ps', ['-o', 'lstart=', '-p', String(pid)], {
+    ...process.env,
+    LC_ALL: 'C',
+    TZ: 'UTC',
+  });
+  return out?.trim().replace(/\s+/g, ' ') || undefined;
+}
+
+/**
  * The databases a registry entry's stack uses, for display: the recorded URLs of a SQL project,
  * else the MongoDB URL of its `dbName`. Empty for an App-only stack.
  */
@@ -499,6 +565,16 @@ export function saveSession(root: string, state: DevSessionState, sessionFile: s
   writeFileSync(join(dir, sessionFile), JSON.stringify(state, null, 2), 'utf8');
 }
 
+/**
+ * The start time to record next to a pid `lt dev` has just started (`DevSessionState.pidStarts`):
+ * the reading of {@link processStartTime}; `null` when it failed, so the pid never counts as
+ * proven; `undefined` on Windows, where nothing is read and the entry keeps the checks from before.
+ */
+export function startTimeToRecord(pid: number, options: ProcessStartOptions = {}): null | string | undefined {
+  if ((options.platform ?? process.platform) === 'win32') return undefined;
+  return processStartTime(pid, options) ?? null;
+}
+
 /** Collect all internal ports already claimed across the registry. */
 export function takenInternalPorts(reg: ProjectsRegistry, excludeSlug?: string): Set<number> {
   const ports = new Set<number>();
@@ -525,6 +601,17 @@ function normalizeRegistry(reg: ProjectsRegistry): ProjectsRegistry {
     }
   }
   return reg;
+}
+
+/** stdout of a short command (`ps`), or null when it could not run. */
+function stdoutOf(command: string, args: string[], env: NodeJS.ProcessEnv): null | string {
+  const result = spawnSync(command, args, {
+    encoding: 'utf8',
+    env,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 5000,
+  });
+  return result.error ? null : result.stdout;
 }
 
 const LOCK_PATH = `${REGISTRY_PATH}.lock`;

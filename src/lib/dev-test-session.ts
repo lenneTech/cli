@@ -48,6 +48,7 @@ import { buildTestIdentity, DevIdentity } from './dev-identity';
 import { type PackageManagerCommand, pickPackageManager } from './dev-package-manager';
 import { addToGitignore, autoPatch } from './dev-patches';
 import {
+  dropStalePids,
   groupRunsInside,
   isProcessTreeAlive,
   nestedCheckout,
@@ -102,11 +103,13 @@ export interface StartTestApiOptions {
 import {
   allocateInternalPort,
   clearSession,
+  type DevSessionState,
   isPidAlive,
   loadRegistry,
   loadSession,
   saveRegistry,
   saveSession,
+  startTimeToRecord,
   takenInternalPorts,
   TEST_SESSION_FILE,
   withRegistryLock,
@@ -576,6 +579,8 @@ export async function bringUpTestSession(
   const appEnv = buildTestAppEnv(devEnv.app.env);
 
   const pids: { api?: number; app?: number } = {};
+  // When each one started: what lets a later teardown tell it from a process that got its pid since.
+  const pidStarts: NonNullable<DevSessionState['pidStarts']> = {};
 
   // --- API: compiled (`node dist`) for stability, migrated first; falls back to
   // the project's own start script (see `startTestApi`). ---
@@ -596,12 +601,13 @@ export async function bringUpTestSession(
     });
     if (apiSpawn) {
       pids.api = apiSpawn.pid;
+      pidStarts.api = startTimeToRecord(apiSpawn.pid);
       // Recorded the moment it runs (DEV-3153). The App build below takes minutes, and a
       // Ctrl-C, a failed build or the late abort in that window ends the run through a
       // teardown that finds the stack by this file alone. Written only after the App had
       // started, the API outlived every such run, kept its port, and the next run failed
       // with "test internal port … already in use".
-      saveSession(layout.root, { pids, startedAt: new Date().toISOString() }, names.sessionFile);
+      saveSession(layout.root, { pids, pidStarts, startedAt: new Date().toISOString() }, names.sessionFile);
     }
   }
 
@@ -661,13 +667,16 @@ export async function bringUpTestSession(
         logFile: join(layout.root, '.lt-dev', names.appLog),
       });
     }
-    if (appSpawn) pids.app = appSpawn.pid;
+    if (appSpawn) {
+      pids.app = appSpawn.pid;
+      pidStarts.app = startTimeToRecord(appSpawn.pid);
+    }
   }
 
   // Persist the session with both PIDs (the API's alone was recorded at its start). The
   // registry entry (ports) was already reserved BEFORE the build, above, to avoid a
   // concurrent-allocation race between parallel ticket test runs.
-  saveSession(layout.root, { pids, startedAt: new Date().toISOString() }, names.sessionFile);
+  saveSession(layout.root, { pids, pidStarts, startedAt: new Date().toISOString() }, names.sessionFile);
 
   // ENV bridge for external tooling (kept separate from the dev `.env`).
   writeEnvBridge(layout.root, devEnv, dbName, names.bridgeFile);
@@ -1185,7 +1194,14 @@ export async function tearDownTestSession(
   const testIdentity = buildTestIdentity(baseIdentity, names.identitySuffix);
   const stopped: string[] = [];
 
-  const session = loadSession(layout.root, names.sessionFile);
+  // A recorded pid that names another process by now (a reboot, a crash) is never signalled
+  // (`dropStalePids`). Named even in a silent teardown: the bring-up of every run starts with one,
+  // and it is where a session file from before a reboot is found.
+  const { session, stale } = dropStalePids(loadSession(layout.root, names.sessionFile));
+  for (const { name, note, pid } of stale) {
+    stopped.push(`${name} (pid ${pid}, ${note})`);
+    if (opts.silent) log.info(log.dim(`test stack: ${name} (pid ${pid}, ${note})`));
+  }
   if (session) {
     for (const [name, pid] of Object.entries(session.pids) as [string, number | undefined][]) {
       if (!pid) continue;

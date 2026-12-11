@@ -618,6 +618,106 @@ describe('isProcessTreeAlive', () => {
   });
 });
 
+// After a reboot, or long enough after a crash, the OS hands a recorded pid to another process.
+// The start time recorded next to it is the proof that it still names the process lt dev started.
+describe('checkRecordedPid / dropStalePids — a stored pid is signalled only with proof', () => {
+  const { checkRecordedPid, dropStalePids } = devProcessModule;
+  const RECORDED = 'Mon Dec 1 09:00:00 2026';
+  const LATER = 'Fri Dec 11 08:15:42 2026';
+
+  /** A fake host: running pids and when each started (`undefined`: runs, start unreadable). */
+  const host = (live: Record<number, string | undefined>) => {
+    const asked: number[] = [];
+    return {
+      asked,
+      options: {
+        isAlive: (pid: number) => pid in live,
+        startTime: (pid: number) => {
+          asked.push(pid);
+          return live[pid];
+        },
+      },
+    };
+  };
+
+  it('is the same process when the live start equals the record', () => {
+    expect(checkRecordedPid(4242, RECORDED, host({ 4242: RECORDED }).options)).toEqual({ kind: 'same' });
+  });
+
+  it('is stale when the pid now names a process that started at another time', () => {
+    expect(checkRecordedPid(4242, RECORDED, host({ 4242: LATER }).options)).toEqual({
+      kind: 'stale',
+      reason: 'reused',
+    });
+  });
+
+  it('is stale when the live start cannot be read, or could not be when it was recorded', () => {
+    expect(checkRecordedPid(4242, RECORDED, host({ 4242: undefined }).options)).toEqual({
+      kind: 'stale',
+      reason: 'unverifiable',
+    });
+    const h = host({ 4242: RECORDED });
+    expect(checkRecordedPid(4242, null, h.options)).toEqual({ kind: 'stale', reason: 'unverifiable' });
+    // A `null` record proves nothing, whatever the process says now.
+    expect(h.asked).toEqual([]);
+  });
+
+  // The leader exited: no process has the pid. Whether its group is ours is `groupRunsInside`'s
+  // question (DEV-3153), not one a start time can answer.
+  it('leaves a pid nobody runs under to the group checks', () => {
+    const h = host({});
+    expect(checkRecordedPid(4242, RECORDED, h.options)).toEqual({ kind: 'not-running' });
+    expect(h.asked).toEqual([]);
+  });
+
+  it('reads a pid that exits while its start is read as not running, not as another process', () => {
+    let alive = true;
+    const check = checkRecordedPid(4242, RECORDED, {
+      isAlive: () => alive,
+      startTime: () => {
+        alive = false;
+        return undefined;
+      },
+    });
+    expect(check).toEqual({ kind: 'not-running' });
+  });
+
+  // Written by a CLI before the start times, or on Windows: the checks from before decide.
+  it('reads nothing for an entry without a start time', () => {
+    const h = host({ 4242: LATER });
+    expect(checkRecordedPid(4242, undefined, h.options)).toEqual({ kind: 'legacy' });
+    expect(h.asked).toEqual([]);
+  });
+
+  it('drops a stale pid and its start from the session, names it, and keeps the rest', () => {
+    const session = {
+      pids: { api: 4242, app: 4343 },
+      pidStarts: { api: RECORDED, app: RECORDED },
+      startedAt: '2026-12-01T09:00:00Z',
+    };
+    const { session: kept, stale } = dropStalePids(session, host({ 4242: LATER, 4343: RECORDED }).options);
+    expect(kept).toEqual({ pids: { app: 4343 }, pidStarts: { app: RECORDED }, startedAt: '2026-12-01T09:00:00Z' });
+    expect(stale).toEqual([
+      { name: 'api', note: 'already dead; its pid now belongs to another process, left running', pid: 4242 },
+    ]);
+    // The input is not changed: a caller may still need what was recorded.
+    expect(session.pids).toEqual({ api: 4242, app: 4343 });
+  });
+
+  it('keeps legacy, running and exited entries, and passes no session through as none', () => {
+    const session = { pids: { api: 4242, app: 4343 }, pidStarts: { app: RECORDED }, startedAt: 'x' };
+    expect(dropStalePids(session, host({ 4242: LATER }).options)).toEqual({ session, stale: [] });
+    expect(dropStalePids(null)).toEqual({ session: null, stale: [] });
+  });
+
+  it('names an unverifiable pid differently from a reused one', () => {
+    const session = { pids: { app: 4242 }, pidStarts: { app: null }, startedAt: 'x' };
+    expect(dropStalePids(session, host({ 4242: RECORDED }).options).stale).toEqual([
+      { name: 'app', note: 'cannot be confirmed as the process lt dev started, left running', pid: 4242 },
+    ]);
+  });
+});
+
 describe('spawnDetached (sh/exec FD-limit wrapper)', () => {
   let dir: string;
   const spawnedPids: number[] = [];

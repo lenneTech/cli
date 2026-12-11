@@ -584,7 +584,9 @@ Behaviour:
   component(s); a running or still-booting one keeps its PID untouched.
 - Before respawning a crashed component it terminates that supervisor's whole
   process group (so its idle `nodemon` doesn't leak / stack a second one) and
-  reclaims any orphaned listener still squatting the reused port.
+  reclaims any orphaned listener still squatting the reused port. A recorded PID
+  whose process started at another time than recorded is no supervisor of this
+  stack: it is dropped and left running, and the component counts as `dead`.
 
 This is the fix for the "`status` says api running but no data loads" case: a
 crashed ts-node dev API is healed by simply re-running `lt dev up`. The **automatic**
@@ -607,7 +609,7 @@ lt dev down
 
 **Alias:** `lt d d`
 
-Sends `SIGTERM` to the detached process group (negative PID) so descendants — Vite, the Nest watcher, etc. — receive the signal too. PID values from `state.json` are validated before signaling. The recorded PID is a wrapper (`pnpm dev`), and it can exit before the server it started: when that PID is gone but its process group still runs, the group is stopped all the same and reported as `had exited; stopped the processes it left running`, never as `already dead`. That holds only while every process of the group runs inside the project: a `state.json` that outlived its processes (a reboot, a killed `lt`) can name a PID whose number now belongs to an unrelated group, which is left running and reported. Best-effort: removes the project's Caddy block and reloads even if no session was active.
+Sends `SIGTERM` to the detached process group (negative PID) so descendants — Vite, the Nest watcher, etc. — receive the signal too. PID values from `state.json` are validated before signaling. The recorded PID is a wrapper (`pnpm dev`), and it can exit before the server it started: when that PID is gone but its process group still runs, the group is stopped all the same and reported as `had exited; stopped the processes it left running`, never as `already dead`. That holds only while every process of the group runs inside the project: a `state.json` that outlived its processes (a reboot, a killed `lt`) can name a PID whose number now belongs to an unrelated group, which is left running and reported. The same holds for a PID that runs: `lt dev up` and `lt dev test` record when each process started, and a PID whose process started at another time (the OS hands numbers on after a reboot or a crash), or whose start cannot be read, is never signalled; it is dropped from `state.json` and reported as `already dead; its pid now belongs to another process, left running`. A `state.json` written by an older CLI has no start times and keeps the checks above, as does every session on Windows, where the start time is not read. Best-effort: removes the project's Caddy block and reloads even if no session was active.
 
 ---
 
@@ -785,7 +787,7 @@ lt dev test -- --ui spec.ts      # everything after `--` is forwarded to playwri
 3. Builds the App (`nuxt build`) and serves the Nitro output. With `--shard`, shard 1 builds and the other shards serve the same build. A shard that finds no built entry aborts instead of starting `nuxt dev`, which would rewrite the build directory shard 1 serves from.
 4. Waits for both to answer and aborts if either never does, so the suite never runs against a dead stack.
 5. Runs `test:e2e [forwarded args]` in the App with the `.lt-dev/.env.test` bridge loaded and the test build dirs set (`NG_OUTPUT_DIR` / `NITRO_OUTPUT_DIR` = `.output-test`, `NUXT_BUILD_DIR` = `.nuxt-test`), so a spec that starts the built server itself finds this run's build. Before that it installs the Chromium build the App's Playwright needs (`playwright install chromium`). On Linux the browser also needs system libraries no download brings (Ubuntu Server, WSL). `lt dev test` runs `ldd` on the installed Chromium binaries, because Playwright's own check misses the Chrome for Testing folders, and when a library is missing it says which and names the one command that installs them: `sudo env "PATH=$PATH" pnpm exec playwright install-deps chromium`.
-6. Tears the stack down (processes, Caddy block, env bridge, session file) unless `--keep` is set. A component whose recorded process already exited is stopped through its process group, so a server its `pnpm` wrapper left behind does not keep the port; a group that no longer runs inside the project is left alone, as in `lt dev down`.
+6. Tears the stack down (processes, Caddy block, env bridge, session file) unless `--keep` is set. A component whose recorded process already exited is stopped through its process group, so a server its `pnpm` wrapper left behind does not keep the port; a group that no longer runs inside the project is left alone, as in `lt dev down`, and so is a recorded process whose start time differs from the recorded one.
 
 The test DB outlives the run: the CLI never drops it. That is why step 2 migrates it: without the migration the DB drifts behind every environment that does migrate. A project whose Playwright global-setup resets the DB gets it passed as `MONGO_URI`.
 

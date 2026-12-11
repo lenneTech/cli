@@ -27,8 +27,10 @@ import {
   loadSession,
   planInternalPort,
   planStackPorts,
+  processStartTime,
   saveRegistry,
   saveSession,
+  startTimeToRecord,
   takenInternalPorts,
   withRegistryLock,
 } from '../src/lib/dev-state';
@@ -175,6 +177,118 @@ describe('dev-state', () => {
       const loaded = loadSession(projectRoot);
       expect(loaded?.pids.api).toBeUndefined();
       expect(loaded?.pids.app).toBe(5678);
+    });
+    test('keeps the recorded start times, null included, only for pids it keeps', () => {
+      const dir = join(projectRoot, '.lt-dev');
+      require('fs').mkdirSync(dir);
+      writeFileSync(
+        join(dir, 'state.json'),
+        JSON.stringify({
+          pids: { api: -1, app: 5678 },
+          pidStarts: { api: 'Mon Dec 1 09:00:00 2026', app: null },
+          startedAt: '2026-05-10T00:00:00Z',
+        }),
+      );
+      expect(loadSession(projectRoot)).toEqual({
+        pids: { app: 5678 },
+        pidStarts: { app: null },
+        startedAt: '2026-05-10T00:00:00Z',
+      });
+      saveSession(projectRoot, {
+        pids: { api: 1234, app: 5678 },
+        pidStarts: { api: 'Mon Dec 1 09:00:00 2026', app: 42 as unknown as string },
+        startedAt: '2026-05-10T00:00:00Z',
+      });
+      expect(loadSession(projectRoot)?.pidStarts).toEqual({ api: 'Mon Dec 1 09:00:00 2026' });
+    });
+    test('a session written before start times loads without any', () => {
+      saveSession(projectRoot, { pids: { api: 1234 }, startedAt: '2026-05-10T00:00:00Z' });
+      expect(loadSession(projectRoot)).toEqual({ pids: { api: 1234 }, startedAt: '2026-05-10T00:00:00Z' });
+    });
+  });
+
+  // The proof that a pid in a session file still names the process lt dev started: when it
+  // started, as the OS reports it. Every branch through injected readers, so no host matters.
+  describe('processStartTime / startTimeToRecord', () => {
+    const STAT = '4242 (node (watch) x) S 1 4242 4242 0 -1 4194560 3 0 0 0 1 2 0 0 20 0 7 0 987654 123456 789';
+    const BOOT_ID = 'c0ffee00-1111-2222-3333-444455556666\n';
+    const files =
+      (table: Record<string, string>) =>
+      (path: string): string => {
+        if (!(path in table)) throw new Error(`ENOENT: ${path}`);
+        return table[path];
+      };
+    const noPs = () => {
+      throw new Error('ps must not be asked');
+    };
+
+    test('Linux: the boot id and field 22 of /proc/<pid>/stat, counted from the last parenthesis', () => {
+      const start = processStartTime(4242, {
+        platform: 'linux',
+        readFile: files({ '/proc/4242/stat': STAT, '/proc/sys/kernel/random/boot_id': BOOT_ID }),
+        run: noPs,
+      });
+      expect(start).toBe('c0ffee00-1111-2222-3333-444455556666/987654');
+    });
+
+    test('Linux without a readable procfs asks ps, like macOS', () => {
+      const calls: Array<{ args: string[]; command: string; env: NodeJS.ProcessEnv }> = [];
+      const start = processStartTime(4242, {
+        platform: 'linux',
+        readFile: files({}),
+        run: (command, args, env) => {
+          calls.push({ args, command, env });
+          return 'Thu Dec 11 18:34:29 2026\n';
+        },
+      });
+      expect(start).toBe('Thu Dec 11 18:34:29 2026');
+      expect(calls.map((c) => [c.command, ...c.args])).toEqual([['ps', '-o', 'lstart=', '-p', '4242']]);
+    });
+
+    // A German macOS prints `Fr. 11 Dez. 21:10:24 2026`; the time zone moves the hour. Pinned,
+    // so a record and a later reading from another shell compare as equal.
+    test('macOS: ps -o lstart= in the C locale and UTC, with its padding collapsed', () => {
+      let env: NodeJS.ProcessEnv = {};
+      const start = processStartTime(4242, {
+        platform: 'darwin',
+        readFile: () => {
+          throw new Error('procfs must not be read on macOS');
+        },
+        run: (_command, _args, e) => {
+          env = e;
+          return 'Mon Dec  1 09:00:00 2026    \n';
+        },
+      });
+      expect(start).toBe('Mon Dec 1 09:00:00 2026');
+      expect(env.LC_ALL).toBe('C');
+      expect(env.TZ).toBe('UTC');
+    });
+
+    test('is undefined when nothing names a start: no such process, or ps cannot run', () => {
+      expect(processStartTime(4242, { platform: 'darwin', run: () => '' })).toBeUndefined();
+      expect(processStartTime(4242, { platform: 'darwin', run: () => null })).toBeUndefined();
+    });
+
+    test('never asks on Windows, nor for an invalid pid', () => {
+      const run = vi.fn(() => 'Mon Dec 1 09:00:00 2026');
+      expect(processStartTime(4242, { platform: 'win32', run })).toBeUndefined();
+      expect(processStartTime(0, { platform: 'darwin', run })).toBeUndefined();
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    test('records null when the start cannot be read, and nothing on Windows', () => {
+      expect(startTimeToRecord(4242, { platform: 'darwin', run: () => 'Mon Dec 1 09:00:00 2026' })).toBe(
+        'Mon Dec 1 09:00:00 2026',
+      );
+      expect(startTimeToRecord(4242, { platform: 'darwin', run: () => '' })).toBeNull();
+      expect(startTimeToRecord(4242, { platform: 'win32', run: () => 'x' })).toBeUndefined();
+    });
+
+    // The one real reading: this worker's own process, read twice. Nothing is signalled.
+    (process.platform === 'win32' ? test.skip : test)('reads a real process the same way twice', () => {
+      const first = processStartTime(process.pid);
+      expect(first).toEqual(expect.any(String));
+      expect(processStartTime(process.pid)).toBe(first);
     });
   });
 
