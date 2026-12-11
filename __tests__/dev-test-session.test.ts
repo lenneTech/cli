@@ -11,7 +11,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve as resolvePath } from 'path';
 
 // Redirect side-effecting paths BEFORE importing the modules under test. vitest evaluates
 // every import before the first statement: only a hoisted block runs early enough.
@@ -28,6 +28,7 @@ const { REGISTRY_TMP } = await vi.hoisted(async () => {
 import { writeEnvBridge } from '../src/lib/dev-env-bridge';
 import { buildTestIdentity, DevIdentity } from '../src/lib/dev-identity';
 import { pickPackageManager } from '../src/lib/dev-package-manager';
+import type { ProcessOrigin } from '../src/lib/dev-process';
 import { DevProjectLayout } from '../src/lib/dev-project';
 import { loadRegistry, saveRegistry, saveSession, TEST_SESSION_FILE } from '../src/lib/dev-state';
 import {
@@ -41,6 +42,7 @@ import {
   isStackServing,
   lddMissingLibraries,
   missingChromiumLibraries,
+  planTestPortClaim,
   playwrightHostDepsCommand,
   playwrightHostDepsMissing,
   playwrightInstallLocations,
@@ -56,6 +58,7 @@ import {
   TestSessionLogger,
   unreachableStackError,
 } from '../src/lib/dev-test-session';
+import { isAlive, spawnOrphanedGroup } from './support/orphaned-group';
 
 const silentLog: TestSessionLogger = {
   dim: (s) => s,
@@ -527,6 +530,58 @@ describe('dev-test-session', () => {
       expect(existsSync(join(projectRoot, '.lt-dev', '.env.test'))).toBe(false);
     });
 
+    // DEV-3153: the recorded pid was the `pnpm dev` wrapper of the App fallback. It
+    // exited, its `nuxt dev` kept the port, and the teardown reported
+    // "app (pid …, already dead)" and moved on. Every following run then failed
+    // with "port 4501 already in use" or ran against the stale server.
+    (process.platform === 'win32' ? test.skip : test)(
+      'stops what an exited wrapper left running instead of calling it already dead',
+      async () => {
+        const group = await spawnOrphanedGroup(undefined, projectRoot);
+        try {
+          saveSession(
+            projectRoot,
+            { pids: { app: group.leaderPid }, startedAt: '2026-12-09T00:00:00Z' },
+            TEST_SESSION_FILE,
+          );
+
+          const result = await tearDownTestSession(layout, baseIdentity, silentLog, { silent: true });
+
+          expect(isAlive(group.childPid)).toBe(false);
+          expect(result.stopped).toContain(
+            `app (pid ${group.leaderPid}, had exited; stopped the processes it left running)`,
+          );
+        } finally {
+          group.cleanup();
+        }
+      },
+    );
+
+    // A stale session file names a pid that exited long ago; its number can now be the id of
+    // an unrelated group whose leader exited too (a login shell's jobs, an app's helpers).
+    (process.platform === 'win32' ? test.skip : test)(
+      'leaves a group alone that runs outside the project under a recorded pid',
+      async () => {
+        const elsewhere = mkdtempSync(join(tmpdir(), 'lt-dev-test-session-foreign-'));
+        const group = await spawnOrphanedGroup(undefined, elsewhere);
+        try {
+          saveSession(
+            projectRoot,
+            { pids: { app: group.leaderPid }, startedAt: '2026-12-09T00:00:00Z' },
+            TEST_SESSION_FILE,
+          );
+
+          const result = await tearDownTestSession(layout, baseIdentity, silentLog, { silent: true });
+
+          expect(isAlive(group.childPid)).toBe(true);
+          expect(result.stopped.join('\n')).toContain(`app (pid ${group.leaderPid}, already dead; its process group`);
+        } finally {
+          group.cleanup();
+          rmSync(elsewhere, { force: true, recursive: true });
+        }
+      },
+    );
+
     test('second call is a clean no-op (idempotent)', async () => {
       saveSession(projectRoot, { pids: { api: 4_000_020 }, startedAt: '2026-06-05T00:00:00Z' }, TEST_SESSION_FILE);
       await tearDownTestSession(layout, baseIdentity, silentLog, { silent: true });
@@ -609,8 +664,10 @@ describe('dev-test-session', () => {
     test('bringUpTestSession follows the plan and aborts instead of starting `dev` (wiring)', () => {
       const source = readFileSync(join(__dirname, '..', 'src', 'lib', 'dev-test-session.ts'), 'utf8');
       expect(source).toMatch(/testAppStartPlan\(\{/);
-      // A late abort first records what the stack started, so the teardown finds it.
-      expect(source).toMatch(/plan === 'abort'[\s\S]{0,400}saveSession\([\s\S]{0,120}throw new Error/);
+      // A late abort leaves nothing unfound: the API is in the session file since its start,
+      // before the App build (DEV-3153). The behaviour is pinned in
+      // `dev-test-session-bringup.test.ts`; this keeps the order visible from the source.
+      expect(source).toMatch(/pids\.api = apiSpawn\.pid;[\s\S]{0,600}saveSession\([\s\S]*runScript\('build'\)/);
     });
 
     // Release review of 1.58.5: the abort came after the API start, the registry port and the
@@ -625,6 +682,169 @@ describe('dev-test-session', () => {
 
       expect(loadRegistry()).toEqual(registryBefore);
       expect(existsSync(join(projectRoot, '.lt-dev', 'state.test.2.json'))).toBe(false);
+    });
+  });
+
+  // DEV-3153: allocation skips only the ports the registry names, so a process an earlier
+  // run left behind sits on exactly the port this run allocates again. The working
+  // directory is the one fact that ties such a listener to this checkout.
+  describe('planTestPortClaim (DEV-3153)', () => {
+    const owner = { command: 'node', pid: 4242 };
+    // The `pnpm` wrapper that led the group has exited: the ticket's leftover.
+    const leaderGone: ProcessOrigin = { leader: 'gone', pgid: 4200 };
+    const base = {
+      origin: leaderGone,
+      owner,
+      platform: 'darwin' as NodeJS.Platform,
+      port: 4500,
+      projectRoots: ['/work/acme'],
+    };
+    const running = (fields: Partial<Extract<ProcessOrigin, { leader: 'running' }>>): ProcessOrigin => ({
+      adopted: true,
+      leader: 'running',
+      leaderCommand: 'node',
+      leaderCwd: '/work/acme/projects/api',
+      parentCommand: 'launchd',
+      parentPid: 1,
+      pgid: 4242,
+      ...fields,
+    });
+
+    test('a leftover running inside the project is reclaimed', () => {
+      expect(planTestPortClaim({ ...base, cwd: '/work/acme/projects/app' })).toEqual({
+        command: 'node',
+        cwd: '/work/acme/projects/app',
+        kind: 'reclaim',
+        pid: 4242,
+        port: 4500,
+      });
+    });
+
+    test('any spelling of the project root counts (macOS reports /private/var for /var)', () => {
+      const claim = planTestPortClaim({
+        ...base,
+        cwd: '/private/var/t/acme/projects/api',
+        projectRoots: ['/var/t/acme', '/private/var/t/acme'],
+      });
+      expect(claim.kind).toBe('reclaim');
+    });
+
+    test('a sibling checkout of the same project is not inside it', () => {
+      expect(planTestPortClaim({ ...base, cwd: '/work/acme-2314/projects/app' })).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), which runs outside this project ' +
+          '(/work/acme-2314/projects/app) and was left running.',
+      });
+    });
+
+    test('a working directory that could not be read is never a match', () => {
+      expect(planTestPortClaim({ ...base, cwd: undefined })).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), whose working directory could not be read, ' +
+          'so it was left running.',
+      });
+    });
+
+    test('a leftover whose run ended and whose leader init adopted is reclaimed', () => {
+      const claim = planTestPortClaim({ ...base, cwd: '/work/acme/projects/api', origin: running({}) });
+      expect(claim.kind).toBe('reclaim');
+    });
+
+    // A server started by hand in the project (a terminal, an editor, an agent's shell), or the
+    // stack of a `lt dev test` that still runs: its working directory is in the project too.
+    test('a process whose starter still runs is no leftover, even inside the project', () => {
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: '/work/acme/projects/api',
+          origin: running({ adopted: false, parentCommand: 'zsh', parentPid: 777 }),
+        }),
+      ).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), whose starter zsh (pid 777) still runs, ' +
+          'so it is no leftover and was left running.',
+      });
+    });
+
+    // An app launched from the Dock is adopted by init at birth and leads the group of every
+    // process it spawns, a debug session in the project included. Its leader runs elsewhere.
+    test('a process in the group of an app that runs outside the project is refused', () => {
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: '/work/acme/projects/api',
+          origin: running({ leaderCommand: 'Code Helper', leaderCwd: '/', pgid: 900 }),
+        }),
+      ).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), whose process group belongs to ' +
+          'Code Helper (pid 900) outside this project (/), so it was left running.',
+      });
+      expect(
+        planTestPortClaim({ ...base, cwd: '/work/acme/projects/api', origin: running({ leaderCwd: undefined }) }).kind,
+      ).toBe('refuse');
+    });
+
+    // A worktree inside the checkout (`.claude/worktrees/<name>`, a `.git` file at its top) or
+    // a submodule is another checkout, even though its path lies under the project root.
+    test('a process in a checkout nested in the project is refused', () => {
+      // `exists` receives platform paths (`D:\work\…` on Windows), hence `resolvePath`.
+      const exists = (path: string) => path === resolvePath('/work/acme/.claude/worktrees/feat/.git');
+      const cwd = '/work/acme/.claude/worktrees/feat/projects/api';
+      expect(planTestPortClaim({ ...base, cwd, exists })).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), which runs in another checkout nested in ' +
+          `this project (${resolvePath('/work/acme/.claude/worktrees/feat')}) and was left running.`,
+      });
+      // The adopted leader is held to the same rule as the owner.
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: '/work/acme/projects/api',
+          exists,
+          origin: running({ leaderCwd: cwd }),
+        }).kind,
+      ).toBe('refuse');
+      // The project root's own `.git` does not count: it is this checkout.
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: '/work/acme/projects/api',
+          exists: (path) => path === '/work/acme/.git',
+        }).kind,
+      ).toBe('reclaim');
+    });
+
+    test('a process group that could not be read is never a match', () => {
+      expect(planTestPortClaim({ ...base, cwd: '/work/acme/projects/app', origin: undefined })).toEqual({
+        kind: 'refuse',
+        message:
+          'test internal port 4500 already in use by node (pid 4242), whose process group could not be read, ' +
+          'so it was left running.',
+      });
+    });
+
+    test('an owner the platform could not name is refused as before', () => {
+      expect(planTestPortClaim({ ...base, cwd: undefined, owner: undefined })).toEqual({
+        kind: 'refuse',
+        message: 'test internal port 4500 already in use by an unidentified process.',
+      });
+    });
+
+    test('Windows keeps the plain refusal, even for a process inside the project', () => {
+      expect(
+        planTestPortClaim({
+          ...base,
+          cwd: 'C:\\work\\acme\\projects\\app',
+          platform: 'win32',
+          projectRoots: ['C:\\work\\acme'],
+        }),
+      ).toEqual({ kind: 'refuse', message: 'test internal port 4500 already in use by node (pid 4242).' });
     });
   });
 

@@ -3,10 +3,10 @@ import { GluegunCommand } from 'gluegun';
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
 import { reloadCaddy, removeProjectBlock } from '../../lib/caddy';
 import { clearEnvBridge } from '../../lib/dev-env-bridge';
-import { killProcessGroup, planTermination } from '../../lib/dev-process';
+import { groupRunsInside, isProcessTreeAlive, killProcessGroup, planTermination } from '../../lib/dev-process';
 import { resolveLayout } from '../../lib/dev-project';
 import { clearSession, detectSlugConflict, isPidAlive, loadSession } from '../../lib/dev-state';
-import { hasTestSession, tearDownTestSession } from '../../lib/dev-test-session';
+import { FOREIGN_GROUP_NOTE, hasTestSession, tearDownTestSession } from '../../lib/dev-test-session';
 import { resolveDevIdentity } from '../../lib/dev-ticket';
 import { isWindows } from '../../lib/platform';
 
@@ -21,8 +21,9 @@ import { isWindows } from '../../lib/platform';
  *   two-phase `terminateProcessGroup`. Not a choice: Windows has no gentle step
  *   (`/T` without `/F` was measured to leave the tree and its port alive), so
  *   shutdown hooks do not run there. Details in `killWindowsTree`.
- * - Either way the pid is verified gone afterwards; a survivor is reported,
- *   never listed as stopped.
+ * - Either way the pid and its process group are verified gone afterwards; a
+ *   survivor is reported, never listed as stopped. A recorded pid that already
+ *   exited does not end the check while its group still runs (DEV-3153).
  * - The Caddy block is removed and `caddy reload` is invoked, so the
  *   subdomain stops resolving immediately.
  */
@@ -48,10 +49,20 @@ const DownCommand: GluegunCommand = {
     if (session) {
       for (const [name, pid] of Object.entries(session.pids) as [string, number | undefined][]) {
         if (!pid) continue;
-        if (!isPidAlive(pid)) {
+        if (!isProcessTreeAlive(pid)) {
           stopped.push(`${name} (pid ${pid}, already dead)`);
           continue;
         }
+        // The recorded `pnpm` wrapper can be gone while the server it started
+        // keeps the port (DEV-3153): its group is stopped all the same, but only while
+        // it still runs in this project. A stale state.json (a reboot, a killed `lt`)
+        // names a pid that can by now be the id of an unrelated group.
+        const exited = !isPidAlive(pid);
+        if (exited && !(await groupRunsInside(pid, layout.root))) {
+          stopped.push(`${name} (pid ${pid}, ${FOREIGN_GROUP_NOTE})`);
+          continue;
+        }
+        const note = exited ? ', had exited; stopped the processes it left running' : '';
         // A pid the plan refuses (1, this CLI, a system pid — i.e. a corrupted
         // state.json) is neither signalled nor offered as a copy-paste kill hint:
         // `kill -9 -1` is the broadcast that rebooted a Mac on 2026-09-23.
@@ -67,7 +78,7 @@ const DownCommand: GluegunCommand = {
         // then sends the user into the next `lt dev up` with a port collision
         // nobody can trace back.
         if (await waitForExit(pid, 3000)) {
-          stopped.push(`${name} (pid ${pid})`);
+          stopped.push(`${name} (pid ${pid}${note})`);
         } else {
           warning(`${name} (pid ${pid}) did not stop — it may still hold its port.`);
           info(colors.dim(`  Check with \`lt dev status\`; force it with ${forceKillHint(pid)}`));
@@ -130,12 +141,12 @@ function forceKillHint(pid: number): string {
   return isWindows() ? `\`taskkill /PID ${pid} /T /F\`` : `\`kill -9 -${pid}\``;
 }
 
-/** Poll until `pid` is gone, or the budget runs out. */
+/** Poll until `pid` and its process group are gone, or the budget runs out. */
 async function waitForExit(pid: number, budgetMs: number): Promise<boolean> {
   const deadline = Date.now() + budgetMs;
   while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) return true;
+    if (!isProcessTreeAlive(pid)) return true;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  return !isPidAlive(pid);
+  return !isProcessTreeAlive(pid);
 }

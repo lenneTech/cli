@@ -9,14 +9,27 @@
  *   answers on every platform) and — where the platform can say — who holds it.
  */
 import { ChildProcess, spawn } from 'child_process';
-import { closeSync, mkdirSync, openSync, renameSync, statSync, unlinkSync } from 'fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from 'fs';
 import { request as httpRequest } from 'http';
 import { request as httpsRequest } from 'https';
 import { Socket } from 'net';
-import { dirname } from 'path';
+import { dirname, join, resolve } from 'path';
 
 import { isPidAlive, isValidPid } from './dev-state';
 import { isWindows, spawnCmd, spawnCmdSync } from './platform';
+import { isPathInside } from './safe-paths';
 
 /**
  * Who is bound to each of `ports`, and whether that could be established at all.
@@ -62,6 +75,55 @@ export interface PortProbeOptions {
   platform?: NodeJS.Platform;
 }
 
+/** Injection points for `processCwd`, so every branch is assertable from any host. */
+export interface ProcessCwdOptions {
+  /** Default: spawn the command and collect stdout. */
+  capture?: CaptureStdout;
+  /** Default: `process.platform`. */
+  platform?: NodeJS.Platform;
+  /** Default: `fs.readlinkSync`. */
+  readLink?: (path: string) => string;
+}
+
+/** Injection points for `groupRunsInside`, so every branch is assertable from any host. */
+export interface ProcessGroupOptions extends ProcessCwdOptions {
+  /** Default: `fs.existsSync`. Asks whether a directory holds a `.git` entry (`nestedCheckout`). */
+  exists?: (path: string) => boolean;
+}
+
+/**
+ * Who a process belongs to, read off its process group (see `processOrigin`).
+ *
+ * - `gone`: the group's leader has exited. Its members are orphans of a start that ended.
+ * - `running`: the leader still runs. `adopted` says whether the process that spawned it
+ *   has ended (its parent is now init, pid 1). A Linux session with a subreaper
+ *   (`systemd --user`) adopts there instead; that reads as not adopted, which only costs a
+ *   refusal: an IDE started from a terminal in the project with `code .` is adopted by the
+ *   same subreaper and keeps the project as its working directory;
+ *   otherwise `parentPid` names the starter that still runs. `leaderCwd` is where the
+ *   leader runs: an app launched from the Dock or Finder is adopted by birth and leads the
+ *   group of everything it spawns, but it does not run inside a project.
+ */
+export type ProcessOrigin =
+  | {
+      adopted: boolean;
+      leader: 'running';
+      leaderCommand?: string;
+      leaderCwd?: string;
+      parentCommand?: string;
+      parentPid: number;
+      pgid: number;
+    }
+  | { leader: 'gone'; pgid: number };
+
+/** Injection points for `processOrigin`, so every branch is assertable from any host. */
+export interface ProcessOriginOptions extends ProcessCwdOptions {
+  /** Default: `isPidAlive`. */
+  isAlive?: (pid: number) => boolean;
+  /** Default: `fs.readFileSync(path, 'utf8')`. */
+  readFile?: (path: string) => string;
+}
+
 export interface RotateResult {
   /** Path the previous log was moved to (only set when `rotated`). */
   archivePath?: string;
@@ -92,6 +154,8 @@ export interface SpawnOptions {
 export interface TerminateOptions {
   /** Default: `isPidAlive`. */
   isAlive?: (pid: number) => boolean;
+  /** Default: a signal-0 probe of the process group (POSIX only). Injected in tests. */
+  isGroupAlive?: (pgid: number) => boolean;
   /** Default: `process.platform`. */
   platform?: NodeJS.Platform;
   /** Default: spawn the command. Injected in tests. */
@@ -163,6 +227,29 @@ export function detachedSpawnCommand(
   if (platform === 'win32') return { args: ['-e', windowsTrampoline(), '--', cmd, ...args], command: nodePath };
   const raiseFdLimit = 'ulimit -n 65536 2>/dev/null || ulimit -n 10240 2>/dev/null || true';
   return { args: ['-c', `${raiseFdLimit}; exec "$0" "$@"`, cmd, ...args], command: '/bin/sh' };
+}
+
+/**
+ * Whether every member of process group `pgid` runs inside the project at `root` (POSIX), and
+ * there is at least one. False when the members cannot be listed or a working directory cannot
+ * be read: the answer that leaves the group alone (DEV-3153).
+ *
+ * Asked before stopping a group whose recorded leader has already exited. A session file
+ * outlives its processes (a reboot, a killed `lt`), and by the time it is read the recorded
+ * pid can be the id of an unrelated group whose leader exited as well: a login shell's
+ * leftover jobs, an app's helper processes. Every component `lt dev` starts runs in the API or
+ * App directory, so a group of its own passes, and those do not.
+ */
+export async function groupRunsInside(pgid: number, root: string, options: ProcessGroupOptions = {}): Promise<boolean> {
+  const members = await processGroupMembers(pgid, options);
+  if (!members || members.length === 0) return false;
+  const roots = projectRootSpellings(root);
+  for (const pid of members) {
+    const cwd = await processCwd(pid, options);
+    if (cwd === undefined || !roots.some((r) => isPathInside(r, cwd))) return false;
+    if (nestedCheckout(cwd, roots, options.exists) !== undefined) return false;
+  }
+  return true;
 }
 
 /**
@@ -238,6 +325,29 @@ export function isPortBound(port: number, timeoutMs = 700): Promise<boolean> {
 }
 
 /**
+ * Whether anything started under `pid` still runs: the pid itself or, on POSIX,
+ * any member of the process group it leads.
+ *
+ * The pid `lt dev` records for a component is the head of a tree (`pnpm dev` →
+ * `nuxt dev` → its worker). The head can exit while the rest keeps running and
+ * holding the port, so "the recorded pid is dead" does not mean "the component
+ * is gone" (DEV-3153). A group exists for as long as one member runs, and its id
+ * is not handed to a new process meanwhile, so asking the group is safe even
+ * after the leader's pid is free.
+ *
+ * Windows has no such groups; the pid alone decides there. A pid
+ * `planTermination` refuses is never probed as a group: `-1` would address every
+ * process of the user.
+ */
+export function isProcessTreeAlive(pid: number, options: TerminateOptions = {}): boolean {
+  const isAlive = options.isAlive ?? isPidAlive;
+  const plan = planTermination(pid, options.platform);
+  if (plan.kind !== 'group') return isAlive(pid);
+  const isGroupAlive = options.isGroupAlive ?? groupAlive;
+  return isAlive(plan.target) || isGroupAlive(plan.target);
+}
+
+/**
  * End a detached process tree: SIGTERM to its group on POSIX (single-PID
  * fallback), `taskkill /T /F` on Windows — forceful there, see `killWindowsTree`.
  *
@@ -248,6 +358,28 @@ export function killProcessGroup(pid: number, options: TerminateOptions = {}): b
   if (plan.kind === 'refuse') return false;
   if (plan.kind === 'taskkill') return killWindowsTree(plan.target, options);
   return signalGroup(plan.target, 'SIGTERM', options);
+}
+
+/**
+ * The checkout nested in the project that `dir` lies in, if any: the nearest directory between
+ * `dir` and the project root (the root itself excluded) that holds a `.git` entry. A worktree
+ * Claude Code keeps under `.claude/worktrees/<name>` (a `.git` file at its top) and a submodule
+ * are other checkouts, even though their paths lie under the root (DEV-3153).
+ * @param roots - The project root in each spelling (`projectRootSpellings`)
+ */
+export function nestedCheckout(
+  dir: string,
+  roots: string[],
+  exists: (path: string) => boolean = existsSync,
+): string | undefined {
+  for (const root of roots) {
+    const top = resolve(root);
+    if (!isPathInside(top, dir)) continue;
+    for (let current = resolve(dir); current !== top && isPathInside(top, current); current = dirname(current)) {
+      if (exists(join(current, '.git'))) return current;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -299,6 +431,81 @@ export async function probePorts(ports: number[], options: PortProbeOptions = {}
 
   const owners = await portOwners([...bound], options);
   return { bound, owners: owners ?? new Map(), ownersUnavailable: owners === null };
+}
+
+/**
+ * The working directory of a running process, or `undefined` when it cannot be read:
+ * the process is gone, belongs to another user, or the platform offers no way.
+ *
+ * Linux reads `/proc/<pid>/cwd`; macOS, and a Linux without a readable procfs, ask
+ * `lsof -a -p <pid> -d cwd -Fn`, whose name line starts with `n`. Windows is never
+ * asked. Callers treat `undefined` as "leave it alone": it is the one answer that
+ * cannot be mistaken for a match (DEV-3153).
+ */
+export async function processCwd(pid: number, options: ProcessCwdOptions = {}): Promise<string | undefined> {
+  const platform = options.platform ?? process.platform;
+  if (!isValidPid(pid) || isWindows(platform)) return undefined;
+  if (platform === 'linux') {
+    try {
+      return (options.readLink ?? readlinkSync)(`/proc/${pid}/cwd`);
+    } catch {
+      // No procfs, or not ours to read: lsof below may still answer.
+    }
+  }
+  const out = await (options.capture ?? captureStdout)('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fn']);
+  const name = out?.split('\n').find((line) => line.startsWith('n'));
+  return name ? name.slice(1) : undefined;
+}
+
+/**
+ * Who a process belongs to: its process group, whether the group's leader still runs,
+ * and if so who started that leader and where it runs. `undefined` when the platform
+ * cannot say (DEV-3153).
+ *
+ * `lt dev` spawns every server detached, so each leads its own group, runs in the
+ * project, and has the `lt` run as its parent. Once that run is over, the leader has
+ * either exited (a `pnpm` wrapper) or been adopted by init. A server started by hand (a
+ * terminal, an editor, an agent's shell) has a starter that still runs. Telling the two
+ * apart is the caller's decision (`planTestPortClaim`); this only reads the facts.
+ *
+ * Reads `/proc/<pid>/stat` on Linux, else `ps -o pgid=,ppid=`. Windows is never asked.
+ */
+export async function processOrigin(
+  pid: number,
+  options: ProcessOriginOptions = {},
+): Promise<ProcessOrigin | undefined> {
+  const platform = options.platform ?? process.platform;
+  if (!isValidPid(pid) || isWindows(platform)) return undefined;
+  const isAlive = options.isAlive ?? isPidAlive;
+  const pgid = (await processIds(pid, platform, options))?.pgid;
+  // pgid 0 / 1 belong to the kernel and init: nothing `lt dev` starts lives there.
+  if (pgid === undefined || pgid <= 1) return undefined;
+  if (!isAlive(pgid)) return { leader: 'gone', pgid };
+  const parentPid = (await processIds(pgid, platform, options))?.ppid;
+  if (parentPid === undefined) return isAlive(pgid) ? undefined : { leader: 'gone', pgid };
+  const parentCommand = await processCommand(parentPid, platform, options);
+  return {
+    adopted: parentPid === 1,
+    leader: 'running',
+    leaderCommand: await processCommand(pgid, platform, options),
+    leaderCwd: await processCwd(pgid, options),
+    parentCommand,
+    parentPid,
+    pgid,
+  };
+}
+
+/**
+ * The project root as given and as resolved. `lsof` and `/proc` report real paths, so a root
+ * under a symlink (macOS reports `/private/var/…` for `/var/…`) must be compared in both.
+ */
+export function projectRootSpellings(root: string): string[] {
+  try {
+    const resolved = realpathSync(root);
+    return resolved === root ? [root] : [root, resolved];
+  } catch {
+    return [root];
+  }
 }
 
 /**
@@ -455,7 +662,11 @@ export function spawnDetached(
  *
  * Polls every 150ms so a process that exits cleanly returns near-instantly
  * (only a hung process waits the full `graceMs`). Returns true if the process
- * is gone by the end, false if it somehow survived even SIGKILL.
+ * tree is gone by the end, false if something survived even SIGKILL.
+ *
+ * "Gone" means the whole tree (`isProcessTreeAlive`), not only `pid`: a leader
+ * that already exited can leave members of its group holding the port, and
+ * those are stopped and waited for like a live leader (DEV-3153).
  */
 export async function terminateProcessGroup(
   pid: number,
@@ -464,8 +675,8 @@ export async function terminateProcessGroup(
 ): Promise<boolean> {
   const plan = planTermination(pid, options.platform);
   if (plan.kind === 'refuse') return false;
-  const isAlive = options.isAlive ?? isPidAlive;
-  if (!isAlive(plan.target)) return true;
+  const running = () => isProcessTreeAlive(plan.target, options);
+  if (!running()) return true;
 
   // Phase 1 — graceful: SIGTERM the group (single-PID fallback inside).
   // On Windows there is no such thing: `killProcessGroup` is already `/T /F`
@@ -474,12 +685,12 @@ export async function terminateProcessGroup(
   killProcessGroup(plan.target, options);
   const deadline = Date.now() + Math.max(0, graceMs);
   while (Date.now() < deadline) {
-    if (!isAlive(plan.target)) return true;
+    if (!running()) return true;
     await delay(150);
   }
 
   // Phase 2 — forced: SIGKILL the group, then the single PID.
-  if (!isAlive(plan.target)) return true;
+  if (!running()) return true;
   if (plan.kind === 'taskkill') {
     // Nothing harder exists; a second `/T /F` is the only escalation there is.
     killWindowsTree(plan.target, options);
@@ -487,7 +698,7 @@ export async function terminateProcessGroup(
     signalGroup(plan.target, 'SIGKILL', options);
   }
   await delay(150);
-  return !isAlive(plan.target);
+  return !running();
 }
 
 /**
@@ -596,6 +807,19 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
+ * Signal-0 probe of the group `target` leads: true while any member exists.
+ * Delivers nothing. EPERM still means the group exists, just not ours to signal.
+ */
+function groupAlive(target: SignalTarget): boolean {
+  try {
+    sendToGroup(target, 0, (pid, signal) => process.kill(pid, signal));
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+/**
  * Windows has no process groups in this sense, and **no gentle step.**
  *
  * `taskkill /PID <pid> /T` without `/F` was measured on a Windows laptop (a node
@@ -669,14 +893,118 @@ async function portOwners(
 }
 
 /**
- * The one place in `src/` that signals a negative pid. It accepts only a
- * `SignalTarget`, i.e. a pid `planTermination` has cleared — never a raw number.
- * Returns true when either the group or the single pid took the signal.
+ * The executable name of a running process, for a message only: `/proc/<pid>/comm` on
+ * Linux, else `ps -o comm=` (macOS prints a full path there, so only its last segment).
+ */
+async function processCommand(
+  pid: number,
+  platform: NodeJS.Platform,
+  options: ProcessOriginOptions,
+): Promise<string | undefined> {
+  if (platform === 'linux') {
+    try {
+      const comm = (options.readFile ?? ((path) => readFileSync(path, 'utf8')))(`/proc/${pid}/comm`).trim();
+      if (comm) return comm;
+    } catch {
+      // No procfs: ps below may still answer.
+    }
+  }
+  const out = (await (options.capture ?? captureStdout)('ps', ['-o', 'comm=', '-p', String(pid)]))?.trim();
+  return out ? out.split('/').pop() : undefined;
+}
+
+/**
+ * Pids of the running members of process group `pgid`, or `undefined` when they cannot be
+ * listed: `ps -axo pid=,pgid=`, else (a Linux image without procps) every `/proc/<pid>/stat`.
+ */
+async function processGroupMembers(pgid: number, options: ProcessGroupOptions): Promise<number[] | undefined> {
+  const out = await (options.capture ?? captureStdout)('ps', ['-axo', 'pid=,pgid=']);
+  if (out) {
+    return out
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter(([pid, group]) => group === pgid && Number.isInteger(pid) && pid > 0)
+      .map(([pid]) => pid);
+  }
+  if ((options.platform ?? process.platform) !== 'linux') return undefined;
+  try {
+    return readdirSync('/proc')
+      .filter((entry) => /^\d+$/.test(entry))
+      .filter((entry) => {
+        try {
+          const stat = readFileSync(`/proc/${entry}/stat`, 'utf8');
+          return (
+            Number(
+              stat
+                .slice(stat.lastIndexOf(')') + 1)
+                .trim()
+                .split(/\s+/)[2],
+            ) === pgid
+          );
+        } catch {
+          return false;
+        }
+      })
+      .map(Number);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Process group and parent of a running process, or `undefined` when they cannot be read.
+ * Linux reads `/proc/<pid>/stat`: the command name sits in parentheses and may itself
+ * contain spaces or parentheses, so the fields are counted from the LAST `)`. Elsewhere,
+ * and on a Linux without a readable procfs, `ps -o pgid=,ppid=` answers.
+ */
+async function processIds(
+  pid: number,
+  platform: NodeJS.Platform,
+  options: ProcessOriginOptions,
+): Promise<undefined | { pgid: number; ppid: number }> {
+  const parse = (pgid: string | undefined, ppid: string | undefined) =>
+    pgid && ppid && /^\d+$/.test(pgid) && /^\d+$/.test(ppid) ? { pgid: Number(pgid), ppid: Number(ppid) } : undefined;
+  if (platform === 'linux') {
+    try {
+      const stat = (options.readFile ?? ((path) => readFileSync(path, 'utf8')))(`/proc/${pid}/stat`);
+      // After `pid (comm) `: state ppid pgrp …
+      const [, ppid, pgrp] = stat
+        .slice(stat.lastIndexOf(')') + 1)
+        .trim()
+        .split(/\s+/);
+      const ids = parse(pgrp, ppid);
+      if (ids) return ids;
+    } catch {
+      // No procfs, or the process is gone: ps below has the last word.
+    }
+  }
+  const out = await (options.capture ?? captureStdout)('ps', ['-o', 'pgid=,ppid=', '-p', String(pid)]);
+  const [pgid, ppid] = (out ?? '').trim().split(/\s+/);
+  return parse(pgid, ppid);
+}
+
+/**
+ * The one place in `src/` that addresses a process GROUP, i.e. sends to a negative
+ * pid. It accepts only a `SignalTarget`, a pid `planTermination` has cleared, never
+ * a raw number: `-1` would address every process of the user. Signal 0 delivers
+ * nothing and only asks whether the group exists (`groupAlive`).
+ */
+function sendToGroup<S extends 0 | NodeJS.Signals>(
+  target: SignalTarget,
+  signal: S,
+  send: (pid: number, signal: S) => void,
+): void {
+  send(-target, signal);
+}
+
+/**
+ * Signal the group `target` leads (through `sendToGroup`), or the single pid when
+ * there is no such group. Returns true when either took the signal.
  */
 function signalGroup(target: SignalTarget, signal: NodeJS.Signals, options: TerminateOptions): boolean {
   const send = options.signal ?? ((pid: number, sig: NodeJS.Signals) => process.kill(pid, sig));
   try {
-    send(-target, signal);
+    sendToGroup(target, signal, send);
     return true;
   } catch {
     // Not a group leader, or the group is gone: fall back to the pid itself.

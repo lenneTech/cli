@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve as resolvePath } from 'path';
 
 import {
   detachedSpawnCommand,
@@ -16,6 +16,7 @@ import {
 import * as devProcessModule from '../src/lib/dev-process';
 import * as devStateModule from '../src/lib/dev-state';
 import * as platformModule from '../src/lib/platform';
+import { OrphanedGroup, spawnOrphanedGroup } from './support/orphaned-group';
 
 describe('rotateLogFile', () => {
   let dir: string;
@@ -258,6 +259,362 @@ describe('terminateProcessGroup', () => {
     const gone = await terminateProcessGroup(pid, 400);
     expect(gone).toBe(true);
     expect(isAlive(pid)).toBe(false);
+  });
+
+  // DEV-3153: the recorded pid is a wrapper (`pnpm dev`); it can exit while what
+  // it started keeps the port. Asking only the recorded pid called that
+  // "already gone" and left the port taken for every following run.
+  describe('a group whose leader already exited (DEV-3153)', () => {
+    const itPosix = process.platform === 'win32' ? it.skip : it;
+    const groups: OrphanedGroup[] = [];
+
+    afterEach(() => {
+      for (const group of groups.splice(0)) group.cleanup();
+    });
+
+    itPosix('stops the member that outlived its leader', async () => {
+      const group = await spawnOrphanedGroup();
+      groups.push(group);
+      expect(isAlive(group.leaderPid)).toBe(false);
+      expect(isAlive(group.childPid)).toBe(true);
+
+      await expect(terminateProcessGroup(group.leaderPid, 3000)).resolves.toBe(true);
+      expect(isAlive(group.childPid)).toBe(false);
+    });
+
+    itPosix('escalates to SIGKILL when that member ignores SIGTERM', async () => {
+      const group = await spawnOrphanedGroup("process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)");
+      groups.push(group);
+
+      await expect(terminateProcessGroup(group.leaderPid, 400)).resolves.toBe(true);
+      expect(isAlive(group.childPid)).toBe(false);
+    });
+  });
+});
+
+// DEV-3153: `lt dev test` frees a test port only from a process that runs inside the
+// project, so the working directory has to be read, and "cannot tell" must stay distinct.
+describe('processCwd', () => {
+  const { processCwd } = devProcessModule;
+  const noLsof = async (): Promise<null | string> => {
+    throw new Error('lsof must not run');
+  };
+
+  it('reads /proc/<pid>/cwd on Linux', async () => {
+    const asked: string[] = [];
+    const cwd = await processCwd(4242, {
+      capture: noLsof,
+      platform: 'linux',
+      readLink: (path) => {
+        asked.push(path);
+        return '/home/dev/acme/projects/app';
+      },
+    });
+    expect(cwd).toBe('/home/dev/acme/projects/app');
+    expect(asked).toEqual(['/proc/4242/cwd']);
+  });
+
+  it('falls back to lsof when /proc cannot be read, and takes its name line', async () => {
+    const calls: string[][] = [];
+    const cwd = await processCwd(4242, {
+      capture: async (command, args) => {
+        calls.push([command, ...args]);
+        return 'p4242\nfcwd\nn/home/dev/acme/projects/api\n';
+      },
+      platform: 'linux',
+      readLink: () => {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      },
+    });
+    expect(cwd).toBe('/home/dev/acme/projects/api');
+    expect(calls).toEqual([['lsof', '-a', '-p', '4242', '-d', 'cwd', '-Fn']]);
+  });
+
+  it('asks lsof on macOS', async () => {
+    const cwd = await processCwd(4242, { capture: async () => 'p4242\nfcwd\nn/Users/dev/acme\n', platform: 'darwin' });
+    expect(cwd).toBe('/Users/dev/acme');
+  });
+
+  it('is undefined when nothing names it: no lsof, or no such process', async () => {
+    await expect(processCwd(4242, { capture: async () => null, platform: 'darwin' })).resolves.toBeUndefined();
+    await expect(processCwd(4242, { capture: async () => '', platform: 'darwin' })).resolves.toBeUndefined();
+  });
+
+  it('never looks on Windows, and never for an invalid pid', async () => {
+    const capture = vi.fn(async () => 'n/x');
+    await expect(processCwd(4242, { capture, platform: 'win32' })).resolves.toBeUndefined();
+    await expect(processCwd(0, { capture, platform: 'darwin' })).resolves.toBeUndefined();
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('names the directory a real process runs in', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'lt-cwd-')));
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: dir, stdio: 'ignore' });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await expect(processCwd(child.pid as number)).resolves.toBe(dir);
+    } finally {
+      child.kill('SIGKILL');
+      rmSync(dir, { force: true, recursive: true });
+    }
+  });
+});
+
+describe('groupRunsInside / nestedCheckout (DEV-3153)', () => {
+  const { groupRunsInside, nestedCheckout } = devProcessModule;
+  /** A fake `ps -axo pid=,pgid=` and `lsof -d cwd` over the given processes. */
+  const host =
+    (procs: Array<{ cwd?: string; pgid: number; pid: number }>) =>
+    async (command: string, args: string[]): Promise<null | string> => {
+      if (command === 'ps') return procs.map((p) => `  ${p.pid}  ${p.pgid}`).join('\n') + '\n';
+      const pid = Number(args[args.indexOf('-p') + 1]);
+      const cwd = procs.find((p) => p.pid === pid)?.cwd;
+      return cwd ? `p${pid}\nfcwd\nn${cwd}\n` : '';
+    };
+  const options = (procs: Array<{ cwd?: string; pgid: number; pid: number }>) => ({
+    capture: host(procs),
+    exists: () => false,
+    platform: 'darwin' as NodeJS.Platform,
+  });
+
+  it('is true when every member of the group runs inside the project', async () => {
+    const procs = [
+      { cwd: '/work/acme/projects/app', pgid: 900, pid: 901 },
+      { cwd: '/work/acme/projects/app', pgid: 900, pid: 902 },
+      { cwd: '/Users/dev', pgid: 1, pid: 50 },
+    ];
+    await expect(groupRunsInside(900, '/work/acme', options(procs))).resolves.toBe(true);
+  });
+
+  // The stale-pid case: the recorded number is now the id of a login shell's leftover jobs.
+  it('is false as soon as one member runs elsewhere, or cannot be read', async () => {
+    await expect(
+      groupRunsInside(
+        900,
+        '/work/acme',
+        options([
+          { cwd: '/work/acme/projects/app', pgid: 900, pid: 901 },
+          { cwd: '/Users/dev', pgid: 900, pid: 902 },
+        ]),
+      ),
+    ).resolves.toBe(false);
+    await expect(groupRunsInside(900, '/work/acme', options([{ pgid: 900, pid: 901 }]))).resolves.toBe(false);
+    await expect(groupRunsInside(900, '/work/acme', options([]))).resolves.toBe(false);
+  });
+
+  it('is false for a group running in a checkout nested in the project', async () => {
+    const procs = [{ cwd: '/work/acme/.claude/worktrees/feat/projects/app', pgid: 900, pid: 901 }];
+    await expect(
+      groupRunsInside(900, '/work/acme', {
+        ...options(procs),
+        exists: (path) => path === resolvePath('/work/acme/.claude/worktrees/feat/.git'),
+      }),
+    ).resolves.toBe(false);
+  });
+
+  // `exists` receives platform paths (`D:\work\acme\.git` on Windows), hence `resolvePath`.
+  it('nestedCheckout names the nearest .git below the root, never the root itself', () => {
+    const exists = (path: string) =>
+      ['/work/acme/.git', '/work/acme/.claude/worktrees/feat/.git', '/work/acme/vendor/lib/.git']
+        .map((p) => resolvePath(p))
+        .includes(path);
+    expect(nestedCheckout('/work/acme/.claude/worktrees/feat/projects/api', ['/work/acme'], exists)).toBe(
+      resolvePath('/work/acme/.claude/worktrees/feat'),
+    );
+    expect(nestedCheckout('/work/acme/vendor/lib', ['/work/acme'], exists)).toBe(resolvePath('/work/acme/vendor/lib'));
+    expect(nestedCheckout('/work/acme/projects/api', ['/work/acme'], exists)).toBeUndefined();
+    expect(nestedCheckout('/work/acme', ['/work/acme'], exists)).toBeUndefined();
+    expect(nestedCheckout('/elsewhere/x', ['/work/acme'], exists)).toBeUndefined();
+  });
+});
+
+describe('processOrigin (DEV-3153)', () => {
+  const { processOrigin } = devProcessModule;
+  /** A fake `ps`: answers `pgid=,ppid=`, `comm=` and lsof's cwd from the tables given. */
+  const psFrom =
+    (ids: Record<number, [number, number]>, comms: Record<number, string>, cwds: Record<number, string> = {}) =>
+    async (command: string, args: string[]): Promise<null | string> => {
+      const pid = Number(args[args.indexOf('-p') + 1]);
+      if (command === 'lsof') return cwds[pid] ? `p${pid}\nfcwd\nn${cwds[pid]}\n` : '';
+      if (args.includes('pgid=,ppid=')) return ids[pid] ? `  ${ids[pid][0]}   ${ids[pid][1]}\n` : '';
+      return comms[pid] ? `${comms[pid]}\n` : '';
+    };
+  const alive =
+    (...pids: number[]) =>
+    (pid: number) =>
+      pids.includes(pid);
+
+  it('says the leader is gone when the group outlived it: the ticket leftover', async () => {
+    const origin = await processOrigin(4242, {
+      capture: psFrom({ 4242: [4200, 1] }, {}),
+      isAlive: alive(4242),
+      platform: 'darwin',
+    });
+    expect(origin).toEqual({ leader: 'gone', pgid: 4200 });
+  });
+
+  it('names an adopted leader, its command and where it runs', async () => {
+    const origin = await processOrigin(4242, {
+      capture: psFrom(
+        { 4200: [4200, 1], 4242: [4200, 4200] },
+        { 1: '/sbin/launchd', 4200: '/usr/local/bin/pnpm' },
+        {
+          4200: '/work/acme/projects/app',
+        },
+      ),
+      isAlive: alive(4200, 4242),
+      platform: 'darwin',
+    });
+    expect(origin).toEqual({
+      adopted: true,
+      leader: 'running',
+      leaderCommand: 'pnpm',
+      leaderCwd: '/work/acme/projects/app',
+      parentCommand: 'launchd',
+      parentPid: 1,
+      pgid: 4200,
+    });
+  });
+
+  it('names a starter that still runs as not adopted', async () => {
+    const origin = await processOrigin(4242, {
+      capture: psFrom({ 4242: [4242, 777] }, { 777: '-zsh', 4242: 'node' }, { 4242: '/work/acme' }),
+      isAlive: alive(777, 4242),
+      platform: 'darwin',
+    });
+    expect(origin).toMatchObject({ adopted: false, leader: 'running', parentCommand: '-zsh', parentPid: 777 });
+  });
+
+  it('reads /proc/<pid>/stat on Linux, counting fields from the last parenthesis', async () => {
+    const files: Record<string, string> = {
+      // A command name may contain spaces and parentheses.
+      '/proc/4242/stat': '4242 (node (worker) x) S 4200 4200 4200 0 -1 4194560 ...',
+      '/proc/4200/stat': '4200 (pnpm) S 1 4200 4200 0 -1 4194560 ...',
+      '/proc/1/comm': 'systemd\n',
+      '/proc/4200/comm': 'pnpm\n',
+    };
+    const origin = await processOrigin(4242, {
+      capture: async () => {
+        throw new Error('ps must not run');
+      },
+      isAlive: alive(4200, 4242),
+      platform: 'linux',
+      readFile: (path) => {
+        if (path in files) return files[path];
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      },
+      readLink: () => '/home/dev/acme/projects/app',
+    });
+    expect(origin).toEqual({
+      adopted: true,
+      leader: 'running',
+      leaderCommand: 'pnpm',
+      leaderCwd: '/home/dev/acme/projects/app',
+      parentCommand: 'systemd',
+      parentPid: 1,
+      pgid: 4200,
+    });
+  });
+
+  // A subreaper also adopts an IDE started with `code .` from a terminal in the project, which
+  // keeps the project as its working directory. Only init counts, so that IDE's group is refused.
+  it('counts only init as adoption, not a subreaper such as systemd --user', async () => {
+    const ids = { 4242: [4242, 900] as [number, number] };
+    const origin = await processOrigin(4242, {
+      capture: psFrom(ids, { 900: 'systemd', 4242: 'node' }, { 4242: '/home/dev/acme' }),
+      isAlive: alive(900, 4242),
+      platform: 'linux',
+      readFile: () => {
+        throw new Error('no procfs');
+      },
+      readLink: () => {
+        throw new Error('no procfs');
+      },
+    });
+    expect(origin).toMatchObject({ adopted: false, parentCommand: 'systemd', parentPid: 900 });
+  });
+
+  it('is undefined when nothing can be read, for the group of init, on Windows and for an invalid pid', async () => {
+    const capture = vi.fn(async () => '');
+    await expect(processOrigin(4242, { capture, platform: 'darwin' })).resolves.toBeUndefined();
+    await expect(
+      processOrigin(4242, { capture: psFrom({ 4242: [1, 1] }, {}), isAlive: alive(1), platform: 'darwin' }),
+    ).resolves.toBeUndefined();
+    const never = vi.fn(async () => 'x');
+    await expect(processOrigin(4242, { capture: never, platform: 'win32' })).resolves.toBeUndefined();
+    await expect(processOrigin(0, { capture: never, platform: 'darwin' })).resolves.toBeUndefined();
+    expect(never).not.toHaveBeenCalled();
+  });
+
+  // What a server started by hand looks like: its starter (here this worker) still runs.
+  (process.platform === 'win32' ? it.skip : it)('reads a real detached child as started by this process', async () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await expect(processOrigin(child.pid as number)).resolves.toMatchObject({
+        adopted: false,
+        leader: 'running',
+        parentPid: process.pid,
+        pgid: child.pid,
+      });
+    } finally {
+      process.kill(-(child.pid as number), 'SIGKILL');
+    }
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('reads a real group whose leader exited as gone', async () => {
+    const group = await spawnOrphanedGroup();
+    try {
+      await expect(processOrigin(group.childPid)).resolves.toEqual({ leader: 'gone', pgid: group.leaderPid });
+    } finally {
+      group.cleanup();
+    }
+  });
+});
+
+describe('isProcessTreeAlive', () => {
+  const { isProcessTreeAlive } = devProcessModule;
+
+  /** Answers fixed liveness and records every group the code asks about. */
+  const probe = (leader: boolean, group: boolean, platform: NodeJS.Platform = 'linux') => {
+    const groupsAsked: number[] = [];
+    return {
+      groupsAsked,
+      options: {
+        isAlive: () => leader,
+        isGroupAlive: (pgid: number) => {
+          groupsAsked.push(pgid);
+          return group;
+        },
+        platform,
+      },
+    };
+  };
+
+  it('is alive while the recorded pid runs', () => {
+    expect(isProcessTreeAlive(4242, probe(true, false).options)).toBe(true);
+  });
+
+  it('is alive when only the group of an exited leader is left (POSIX)', () => {
+    const p = probe(false, true);
+    expect(isProcessTreeAlive(4242, p.options)).toBe(true);
+    expect(p.groupsAsked).toEqual([4242]);
+  });
+
+  it('is gone when neither the pid nor its group exists', () => {
+    expect(isProcessTreeAlive(4242, probe(false, false).options)).toBe(false);
+  });
+
+  it('on Windows the pid alone decides: there are no such groups to ask', () => {
+    const p = probe(false, true, 'win32');
+    expect(isProcessTreeAlive(4242, p.options)).toBe(false);
+    expect(p.groupsAsked).toEqual([]);
+  });
+
+  it('never probes a refused pid as a group: -1 addresses every process of the user', () => {
+    const p = probe(false, true);
+    expect(isProcessTreeAlive(1, p.options)).toBe(false);
+    expect(p.groupsAsked).toEqual([]);
   });
 });
 
@@ -679,13 +1036,15 @@ describe('killProcessGroup / terminateProcessGroup — every signal injected, no
   const { killProcessGroup, terminateProcessGroup: terminate } = devProcessModule;
 
   /** Records instead of acting. Nothing here may reach `process.kill` or `taskkill`. */
-  const fake = (aliveChecks: boolean[] = []) => {
+  const fake = (aliveChecks: boolean[] = [], groupChecks: boolean[] = []) => {
     const signals: [number, string][] = [];
     const runs: { args: string[]; command: string }[] = [];
     let checks = 0;
+    let groupCheckCount = 0;
     return {
       options: (platform: NodeJS.Platform) => ({
         isAlive: () => aliveChecks[Math.min(checks++, aliveChecks.length - 1)] ?? false,
+        isGroupAlive: () => groupChecks[Math.min(groupCheckCount++, groupChecks.length - 1)] ?? false,
         platform,
         run: (command: string, args: string[]) => {
           runs.push({ args, command });
@@ -742,6 +1101,28 @@ describe('killProcessGroup / terminateProcessGroup — every signal injected, no
       [-4242, 'SIGTERM'],
       [-4242, 'SIGKILL'],
     ]);
+  });
+
+  it('on POSIX, the group of an exited leader is still signalled, and waited for until it is empty', async () => {
+    // leader gone throughout; the group answers once, then is empty
+    const f = fake([false], [true, false]);
+    await expect(terminate(4242, 1000, f.options('linux'))).resolves.toBe(true);
+    expect(f.signals).toEqual([[-4242, 'SIGTERM']]);
+  });
+
+  it('on POSIX, a group that outlives SIGTERM without its leader still gets SIGKILL', async () => {
+    const f = fake([false], [true]);
+    await expect(terminate(4242, 200, f.options('linux'))).resolves.toBe(false);
+    expect(f.signals).toEqual([
+      [-4242, 'SIGTERM'],
+      [-4242, 'SIGKILL'],
+    ]);
+  });
+
+  it('on POSIX, nothing is sent when neither the leader nor its group is left', async () => {
+    const f = fake([false], [false]);
+    await expect(terminate(4242, 200, f.options('linux'))).resolves.toBe(true);
+    expect(f.signals).toEqual([]);
   });
 });
 
