@@ -98,9 +98,6 @@ Both tools support the **vendor mode** as a pilot for `@lenne.tech/nest-server` 
 | `lt frontend nuxt` | Standalone Nuxt 4 project from `nuxt-base-starter` |
 | `lt frontend angular` | Standalone Angular project from `ng-base-starter` |
 | `lt server create` | Standalone NestJS project from `nest-server-starter` |
-| `lt starter chrome-extension` | Chrome extension starter |
-| `lt cli create` | New CLI project via Gluegun |
-| `lt typescript create` | TypeScript library starter |
 
 **Fullstack init with vendor modes:**
 

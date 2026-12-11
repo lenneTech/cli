@@ -29,7 +29,6 @@ This document provides a comprehensive reference for all `lt` CLI commands. For 
 - [Database Commands](#database-commands)
 - [Directus Commands](#directus-commands)
 - [TypeScript Commands](#typescript-commands)
-- [Starter Commands](#starter-commands)
 - [Claude Commands](#claude-commands)
 - [Blocks & Components](#blocks--components)
 - [Template Commands](#template-commands)
@@ -76,26 +75,6 @@ These flags work on **every** `lt` subcommand. They are intercepted before the c
 ---
 
 ## CLI Commands
-
-### `lt cli create`
-
-Creates a new CLI project based on the lenne.Tech CLI starter.
-
-**Usage:**
-```bash
-lt cli create [name] [options]
-```
-
-**Options:**
-| Option | Description |
-|--------|-------------|
-| `--author <name>` | Author name for the CLI |
-| `--link` | Link CLI globally after creation |
-| `--nolink` | Skip linking |
-
-**Configuration:** `commands.cli.create.author`, `defaults.author`
-
----
 
 ### `lt cli rename`
 
@@ -2191,26 +2170,6 @@ Both `diff` and `push` need an admin token for their target. Set `DIRECTUS_PRODU
 
 ## TypeScript Commands
 
-### `lt typescript create`
-
-Creates a new TypeScript project.
-
-**Usage:**
-```bash
-lt typescript create [name] [options]
-```
-
-**Options:**
-| Option | Description |
-|--------|-------------|
-| `--author <name>` | Author name |
-| `--noConfirm` | Skip confirmation prompts |
-| `--updatePackages` | Update packages to latest versions |
-
-**Configuration:** `commands.typescript.create.*`, `defaults.author`, `defaults.noConfirm`
-
----
-
 ### `lt typescript playground`
 
 Opens TypeScript playground.
@@ -2218,19 +2177,6 @@ Opens TypeScript playground.
 **Usage:**
 ```bash
 lt typescript playground
-```
-
----
-
-## Starter Commands
-
-### `lt starter chrome-extension`
-
-Creates a Chrome extension project.
-
-**Usage:**
-```bash
-lt starter chrome-extension [name]
 ```
 
 ---

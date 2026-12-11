@@ -13,9 +13,6 @@ const KNOWN_KEYS: Record<string, Record<string, any>> = {
     blocks: {
       add: { noConfirm: 'boolean' },
     },
-    cli: {
-      create: { author: 'string', link: 'boolean', noConfirm: 'boolean' },
-    },
     components: {
       add: { noConfirm: 'boolean' },
     },
@@ -128,9 +125,6 @@ const KNOWN_KEYS: Record<string, Record<string, any>> = {
         timeout: 'number',
       },
       noConfirm: 'boolean',
-    },
-    typescript: {
-      create: { author: 'string', noConfirm: 'boolean', updatePackages: 'boolean' },
     },
   },
   defaults: {

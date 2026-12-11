@@ -99,11 +99,11 @@ The `defaults` section contains settings that apply across multiple commands. Th
 | Field | Type | Default | Used By |
 |-------|------|---------|---------|
 | `defaults.apiMode` | `'Rest'` \| `'GraphQL'` \| `'Both'` | `'Rest'` | server/create, fullstack/init |
-| `defaults.author` | `string` | - | git/squash, server/create, cli/create |
+| `defaults.author` | `string` | - | git/squash, server/create |
 | `defaults.baseBranch` | `string` | - | git/create, git/squash, git/rebase |
 | `defaults.controller` | `'Rest'` \| `'GraphQL'` \| `'Both'` \| `'auto'` | `'Both'` | server/module, server/create |
 | `defaults.domain` | `string` | - | deployment/create (use `{name}` as placeholder) |
-| `defaults.noConfirm` | `boolean` | `false` | blocks/add, components/add, config/init, git/*, server/create, server/module, npm/reinit, cli/create, typescript/create, fullstack/init, deployment/create, frontend/angular |
+| `defaults.noConfirm` | `boolean` | `false` | blocks/add, components/add, config/init, git/*, server/create, server/module, npm/reinit, fullstack/init, deployment/create, frontend/angular |
 | `defaults.packageManager` | `'npm'` \| `'pnpm'` \| `'yarn'` | `'npm'` | Fallback when no lockfile is found. Auto-detection from lockfiles takes precedence. Used by: all commands that run package manager operations |
 | `defaults.skipInstall` | `boolean` | `false` | git/update |
 | `defaults.skipLint` | `boolean` | `false` | server/module, server/object, server/addProp |
@@ -262,36 +262,6 @@ Initializes a new lt.config file.
 **CLI Override:**
 ```bash
 lt config init --noConfirm
-```
-
----
-
-### CLI Commands
-
-#### `lt cli create`
-
-Creates a new CLI project.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `commands.cli.create.author` | `string` | - | Default author for new CLI projects |
-
-**Example:**
-```json
-{
-  "commands": {
-    "cli": {
-      "create": {
-        "author": "lenne.Tech Team <info@lenne.tech>"
-      }
-    }
-  }
-}
-```
-
-**CLI Override:**
-```bash
-lt cli create --author "John Doe <john@example.com>"
 ```
 
 ---

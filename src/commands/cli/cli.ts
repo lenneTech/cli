@@ -5,7 +5,7 @@ import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbo
  */
 module.exports = {
   alias: ['cl'],
-  description: 'Commands to create a CLI',
+  description: 'CLI commands',
   hidden: true,
   name: 'cli',
   run: async (toolbox: ExtendedGluegunToolbox) => {

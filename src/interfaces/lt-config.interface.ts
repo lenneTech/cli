@@ -39,32 +39,6 @@ export interface LtConfig {
     };
 
     /**
-     * CLI-related configuration
-     */
-    cli?: {
-      /**
-       * Configuration for 'lt cli create' command
-       */
-      create?: {
-        /**
-         * Default author for new CLI projects
-         * @example "John Doe <john@example.com>"
-         */
-        author?: string;
-
-        /**
-         * Link the CLI after creation
-         */
-        link?: boolean;
-
-        /**
-         * Skip confirmation prompts
-         */
-        noConfirm?: boolean;
-      };
-    };
-
-    /**
      * Components-related configuration
      */
     components?: {
@@ -835,32 +809,6 @@ export interface LtConfig {
        */
       noConfirm?: boolean;
     };
-
-    /**
-     * TypeScript-related configuration
-     */
-    typescript?: {
-      /**
-       * Configuration for 'lt typescript create' command
-       */
-      create?: {
-        /**
-         * Default author for new TypeScript projects
-         * @example "John Doe <john@example.com>"
-         */
-        author?: string;
-
-        /**
-         * Skip confirmation prompts
-         */
-        noConfirm?: boolean;
-
-        /**
-         * Update packages to latest versions during creation
-         */
-        updatePackages?: boolean;
-      };
-    };
   };
   /**
    * Global default settings that apply across multiple commands
@@ -876,7 +824,7 @@ export interface LtConfig {
 
     /**
      * Default author for commits and project creation
-     * Used by: git/squash, server/create, cli/create
+     * Used by: git/squash, server/create
      * @example "John Doe <john@example.com>"
      */
     author?: string;

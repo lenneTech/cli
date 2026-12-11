@@ -20,7 +20,7 @@
         },
         "author": {
           "type": "string",
-          "description": "Default author for commits and project creation. Used by: git/squash, server/create, cli/create",
+          "description": "Default author for commits and project creation. Used by: git/squash, server/create",
           "examples": ["John Doe <john@example.com>"]
         },
         "baseBranch": {
@@ -76,33 +76,6 @@
                 "noConfirm": {
                   "type": "boolean",
                   "description": "Skip confirmation prompts when adding blocks"
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
-        "cli": {
-          "type": "object",
-          "description": "CLI-related configuration",
-          "properties": {
-            "create": {
-              "type": "object",
-              "description": "Configuration for 'lt cli create' command",
-              "properties": {
-                "author": {
-                  "type": "string",
-                  "description": "Default author for new CLI projects",
-                  "examples": ["John Doe <john@example.com>"]
-                },
-                "link": {
-                  "type": "boolean",
-                  "description": "Link the CLI after creation"
-                },
-                "noConfirm": {
-                  "type": "boolean",
-                  "description": "Skip confirmation prompts"
                 }
               },
               "additionalProperties": false
@@ -781,33 +754,6 @@
             "noConfirm": {
               "type": "boolean",
               "description": "Skip confirmation prompts for all tools commands"
-            }
-          },
-          "additionalProperties": false
-        },
-        "typescript": {
-          "type": "object",
-          "description": "TypeScript-related configuration",
-          "properties": {
-            "create": {
-              "type": "object",
-              "description": "Configuration for 'lt typescript create' command",
-              "properties": {
-                "author": {
-                  "type": "string",
-                  "description": "Default author for new TypeScript projects",
-                  "examples": ["John Doe <john@example.com>"]
-                },
-                "noConfirm": {
-                  "type": "boolean",
-                  "description": "Skip confirmation prompts"
-                },
-                "updatePackages": {
-                  "type": "boolean",
-                  "description": "Update packages to latest versions during creation"
-                }
-              },
-              "additionalProperties": false
             }
           },
           "additionalProperties": false
