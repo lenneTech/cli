@@ -35,6 +35,18 @@ npm run lint                # Check code style
 npm run build               # Compile TypeScript
 ```
 
+## Architecture Decisions
+
+Why the code is built the way it is lives in `docs/adr/` (index: `docs/adr/README.md`), one ADR per
+decision. Before changing architecture, dependencies, the data model, API contracts, permissions or
+infrastructure, check the accepted ADRs there.
+
+- A change that contradicts an accepted ADR is made only when the task explicitly orders that
+  change, or after the developer explicitly approves it; a new ADR then supersedes the old one.
+  Otherwise name the conflict (which ADR, its reason, what would change) and ask.
+- A new decision with lasting consequences gets its ADR in the same change as the code.
+- ADRs are committed: no secrets, credentials or personal data.
+
 ---
 
 ## Critical Rules
