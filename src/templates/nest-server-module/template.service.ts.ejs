@@ -1,5 +1,5 @@
 import { ConfigService, CrudService, ServiceOptions, assignPlain } from '<%= props.frameworkImport %>';
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { <% if (props.isGql) { %>Inject, <% } %>Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 <% if (props.isGql) { %>import { PubSub } from 'graphql-subscriptions';
 <% } %>import { Model } from 'mongoose';
@@ -63,7 +63,7 @@ export class <%= props.namePascal %>Service extends CrudService<<%= props.namePa
    * Example method
    * Extends the CrudService
    */
-  async exampleMethod(id: string, input: Record<string, any>, serviceOptions?: ServiceOptions): Promise<<%= props.namePascal %>> {
+  async exampleMethod(id: string, input: Record<string, unknown>, serviceOptions?: ServiceOptions): Promise<<%= props.namePascal %>> {
 
     // Get and check <%= props.namePascal %>
     const <%= props.nameCamel %> = await this.mainDbModel.findById(id).exec();

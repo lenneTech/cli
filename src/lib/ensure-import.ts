@@ -54,6 +54,25 @@ export function ensureImportLine(sourceFile: SourceFile, line: string): boolean 
  * `../../../core` and `../../../core/index.js`, `./x` and `./x.js`. The generators compute the
  * extensionless form; in an ESM project the file already carries the other one.
  */
+/**
+ * A reference property is declared as `type: Schema.Types.ObjectId`. The module template imports
+ * `Schema` from mongoose only when the model has such a property (an unused import fails the
+ * starters' lint), so `lt server addProp` brings the import along with the first one. Returns true
+ * when the file changed.
+ */
+export function ensureReferenceSchemaImport(
+  sourceFile: SourceFile,
+  props: ReadonlyArray<{ reference?: string; type: string }>,
+): boolean {
+  if (!props.some(isSchemaReferenceProperty)) return false;
+  return ensureImportLine(sourceFile, "import { Schema } from 'mongoose';");
+}
+
+/** A property the model declares with `Schema.Types.ObjectId` and a `ref`. */
+export function isSchemaReferenceProperty(prop: { reference?: string; type: string }): boolean {
+  return prop.type === 'ObjectId' && !!prop.reference;
+}
+
 export function sameModule(a: string, b: string): boolean {
   const strip = (specifier: string) => specifier.replace(/\/index\.[cm]?js$/, '').replace(/\.[cm]?js$/, '');
   return a === b || (a.startsWith('.') && b.startsWith('.') && strip(a) === strip(b));

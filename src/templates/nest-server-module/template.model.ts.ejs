@@ -3,7 +3,7 @@ import { Restricted, RoleEnum, equalIds<% if (props.mappings.includes('mapClasse
 import { ObjectType } from '@nestjs/graphql';
 <% } %>
 import { Schema as MongooseSchema, SchemaFactory } from '@nestjs/mongoose';
-import { Document, Schema } from 'mongoose';<%- props.imports %>
+import { Document<% if (/\bSchema\./.test(props.props)) { %>, Schema<% } %> } from 'mongoose';<%- props.imports %>
 
 import { PersistenceModel } from '../../common/models/persistence.model';
 import { User } from '../user/user.model';

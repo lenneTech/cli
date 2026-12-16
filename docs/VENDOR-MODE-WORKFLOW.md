@@ -189,7 +189,7 @@ cd ..
 ```
 
 **What happens:**
-- `lint`: oxlint over app/. Expectation: 0 errors.
+- `lint`: the template's type-aware oxlint run over app/, scripts/, server/ and tests/. Expectation: the script exits 0 (with `--deny-warnings` in the template, a warning fails it too).
 - `build`: Nuxt build runs prepare → build → nitro output. Expectation: `✨ Build complete!`
 
 ---

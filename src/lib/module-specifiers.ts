@@ -27,6 +27,16 @@ import * as ts from 'typescript';
 /** `<script>` / `<script setup>` blocks of a Vue SFC, which is not valid TypeScript as a whole. */
 const VUE_SCRIPT_BLOCK = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
 
+/** Options of {@link importedSpecifiers}. */
+export interface ImportedSpecifierOptions {
+  /**
+   * Leave out `import type … from` and `export type … from`, which TypeScript erases, so only
+   * what loads at run time remains. `import { type A, b }` still counts, as does a dynamic
+   * `import()` (a type position like `typeof import('x')` is no call and never counted).
+   */
+  runtimeOnly?: boolean;
+}
+
 /**
  * Same, for a file on disk. A `.vue` SFC is not valid TypeScript, so its `<script>`
  * blocks are extracted first and parsed individually — the template and style blocks
@@ -34,17 +44,21 @@ const VUE_SCRIPT_BLOCK = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
  *
  * @returns The specifiers, or `[]` when the file cannot be read.
  */
-export function fileImportedSpecifiers(filePath: string, read: (path: string) => string | undefined): string[] {
+export function fileImportedSpecifiers(
+  filePath: string,
+  read: (path: string) => string | undefined,
+  options: ImportedSpecifierOptions = {},
+): string[] {
   const source = read(filePath);
   if (!source) {
     return [];
   }
   if (!filePath.endsWith('.vue')) {
-    return importedSpecifiers(source, filePath);
+    return importedSpecifiers(source, filePath, options);
   }
   const specifiers: string[] = [];
   for (const [, block] of source.matchAll(VUE_SCRIPT_BLOCK)) {
-    specifiers.push(...importedSpecifiers(block, `${filePath}.ts`));
+    specifiers.push(...importedSpecifiers(block, `${filePath}.ts`, options));
   }
   return specifiers;
 }
@@ -58,16 +72,26 @@ export function fileImportedSpecifiers(filePath: string, read: (path: string) =>
  *
  * @param source The file's text.
  * @param fileName Only used to pick the parser dialect (`.tsx` vs `.ts`).
+ * @param options See {@link ImportedSpecifierOptions}.
  */
-export function importedSpecifiers(source: string, fileName = 'file.ts'): string[] {
+export function importedSpecifiers(
+  source: string,
+  fileName = 'file.ts',
+  options: ImportedSpecifierOptions = {},
+): string[] {
   const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
   const specifiers: string[] = [];
 
   const literalText = (node: ts.Node | undefined): null | string =>
     node && ts.isStringLiteralLike(node) ? node.text : null;
 
+  const isTypeOnly = (node: ts.ExportDeclaration | ts.ImportDeclaration): boolean =>
+    ts.isImportDeclaration(node) ? node.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword : node.isTypeOnly;
+
   const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && options.runtimeOnly && isTypeOnly(node)) {
+      // erased by TypeScript: loads nothing
+    } else if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       const text = literalText(node.moduleSpecifier);
       if (text !== null) {
         specifiers.push(text);

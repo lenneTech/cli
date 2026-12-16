@@ -180,7 +180,7 @@ Global defaults provide a convenient way to set organization-wide preferences. C
 
 #### `lt blocks add`
 
-Adds code blocks from the lenne.tech component library.
+Adds page blocks from the lenne.Tech component library (lenneTech/nuxt-base-components), see `docs/commands.md`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -210,7 +210,7 @@ lt blocks add MyBlock --noConfirm
 
 #### `lt components add`
 
-Adds components from the lenne.tech component library.
+Adds components from the lenne.Tech component library (lenneTech/nuxt-base-components), see `docs/commands.md`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

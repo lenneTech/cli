@@ -10,7 +10,7 @@ import {
 
 import { ExtendedGluegunCommand } from '../../interfaces/extended-gluegun-command';
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
-import { ensureImportLine } from '../../lib/ensure-import';
+import { ensureImportLine, ensureReferenceSchemaImport, isSchemaReferenceProperty } from '../../lib/ensure-import';
 import { addEnumImports, enumNamesOf, missingEnumHint } from '../../lib/enum-imports';
 import { finishGeneratedImports } from '../../lib/esm-generated-files';
 import { failRun } from '../../lib/fail-run';
@@ -325,7 +325,7 @@ const NewCommand: ExtendedGluegunCommand = {
         // Build mongoose configuration for model type
         let mongooseConfig = '';
         if (type === 'model') {
-          if (propObj.type === 'ObjectId' && propObj.reference) {
+          if (isSchemaReferenceProperty(propObj)) {
             mongooseConfig = `mongoose: ${propObj.isArray ? '[' : ''}{ ref: '${propObj.reference}', type: Schema.Types.ObjectId }${propObj.isArray ? ']' : ''},\n`;
           } else if (propObj.schema) {
             mongooseConfig = `mongoose: ${propObj.isArray ? '[' : ''}{ type: ${propObj.schema}Schema }${propObj.isArray ? ']' : ''},\n`;
@@ -473,6 +473,10 @@ const NewCommand: ExtendedGluegunCommand = {
         }
       }
     }
+
+    // A model generated without a reference property has no `Schema` import (lint), so the
+    // first reference property brings it along.
+    ensureReferenceSchemaImport(moduleFile, addedProps);
 
     // Update map method with mapClasses for non-native properties
     const standardTypes = ['boolean', 'string', 'number', 'Date'];
