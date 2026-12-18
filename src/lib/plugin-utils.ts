@@ -1,9 +1,19 @@
 /**
  * Plugin utilities for Claude Code plugin management
- * Handles reading plugin contents, permissions, and post-installation setup
+ * Handles reading plugin contents, permissions, shell shortcuts, and post-installation setup
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'fs';
-import { dirname, join } from 'path';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
+import { basename, dirname, join } from 'path';
 
 import { checkCommandExists, getClaudeConfigDir } from './claude-cli';
 import { safeJsonParse } from './json-utils';
@@ -18,6 +28,17 @@ import {
   recordLedgerEntry,
   resolvePluginRootVariable,
 } from './plugin-permissions';
+import {
+  isShellBuiltin,
+  planShortcutSync,
+  PluginShortcut,
+  PluginShortcutsSource,
+  readInvocableSkills,
+  readPluginShortcutsSource,
+  renderShortcutLine,
+  ShortcutConflict,
+  validatePluginShortcuts,
+} from './plugin-shortcuts';
 import { addEnvVarToShellConfig, checkEnvVarInFile, getPreferredShellConfig } from './shell-config';
 
 /**
@@ -58,8 +79,12 @@ export interface PluginContents {
   /** Rules earlier releases shipped (`formerPatterns` in permissions.json), removed once if present */
   formerPermissions: string[];
   hooks: number;
+  /** Skills a user can call as `/<plugin>:<skill>` (SKILL.md present, not `user-invocable: false`) */
+  invocableSkills: string[];
   mcpServers: string[];
   permissions: string[];
+  /** The plugin's shortcuts.json, not checked yet */
+  shortcuts: PluginShortcutsSource;
   skills: string[];
 }
 
@@ -110,6 +135,33 @@ export interface PostInstallResult {
 }
 
 /**
+ * Result of {@link setupShortcuts}
+ */
+export interface ShortcutSetupResult {
+  /** Aliases added to the plugin's block */
+  added: string[];
+  /** Whether the shell config was written */
+  changed: boolean;
+  /** Shortcuts not set because the name is already taken */
+  conflicts: ShortcutConflict[];
+  /** Why the shell config could not be read or written */
+  error: null | string;
+  /** Aliases removed from the plugin's block */
+  removed: string[];
+  /** The shell config the block lives in */
+  shellConfigPath: null | string;
+  /** The valid shortcuts the plugin ships */
+  shortcuts: PluginShortcut[];
+  success: boolean;
+  /** Aliases whose line was already current */
+  unchanged: string[];
+  /** Aliases whose line was replaced */
+  updated: string[];
+  /** Skipped entries, or why the whole file was left alone */
+  warnings: string[];
+}
+
+/**
  * Structure of the permissions.json file in the plugin
  */
 interface PluginPermissions {
@@ -131,8 +183,10 @@ export const EMPTY_PLUGIN_CONTENTS: PluginContents = {
   commands: [],
   formerPermissions: [],
   hooks: 0,
+  invocableSkills: [],
   mcpServers: [],
   permissions: [],
+  shortcuts: { kind: 'unavailable' },
   skills: [],
 };
 
@@ -463,8 +517,10 @@ export function readPluginContents(marketplaceName: string, pluginName: string):
     commands: [],
     formerPermissions: [],
     hooks: 0,
+    invocableSkills: [],
     mcpServers: [],
     permissions: [],
+    shortcuts: readPluginShortcutsSource(pluginDir),
     skills: [],
   };
 
@@ -479,6 +535,7 @@ export function readPluginContents(marketplaceName: string, pluginName: string):
       // Skills directory read failed
     }
   }
+  result.invocableSkills = readInvocableSkills(skillsDir);
 
   // Read agents
   const agentsDir = join(pluginDir, 'agents');
@@ -659,6 +716,118 @@ export function setupPermissions(
 }
 
 /**
+ * Sync a plugin's shell shortcuts into the user's shell config.
+ *
+ * Each plugin gets one managed block, and only that block is ever changed. Its lines are
+ * built by the CLI from checked fields, never copied from the plugin; a name that already
+ * means something in the shell is not set. Details: plugin-shortcuts.ts. Runs for every
+ * plugin, also one without `shortcuts.json` (any more), so a block it left behind goes.
+ * @param plugin - Marketplace and name of the plugin
+ * @param contents - The plugin's commands, invocable skills and shortcuts.json
+ * @param options - Overrides for the shell config, PATH and platform (tests)
+ * @returns What changed, what was refused and why
+ */
+export function setupShortcuts(
+  plugin: { marketplaceName: string; pluginName: string },
+  contents: Pick<PluginContents, 'commands' | 'invocableSkills' | 'shortcuts'>,
+  options: { pathEnv?: string; platform?: NodeJS.Platform; shellConfigPath?: string } = {},
+): ShortcutSetupResult {
+  const platform = options.platform ?? process.platform;
+  const result: ShortcutSetupResult = {
+    added: [],
+    changed: false,
+    conflicts: [],
+    error: null,
+    removed: [],
+    shellConfigPath: null,
+    shortcuts: [],
+    success: true,
+    unchanged: [],
+    updated: [],
+    warnings: [],
+  };
+
+  const source = contents.shortcuts;
+  if (source.kind === 'unavailable') {
+    return result;
+  }
+  if (source.kind === 'unreadable') {
+    result.warnings.push(`shortcuts.json not used, shortcuts left as they are: ${source.reason}`);
+    return result;
+  }
+
+  let former: string[] = [];
+  if (source.kind === 'parsed') {
+    const validation = validatePluginShortcuts(source.data, {
+      commands: contents.commands,
+      invocableSkills: contents.invocableSkills,
+      pluginName: plugin.pluginName,
+    });
+    if (validation.error) {
+      result.warnings.push(`shortcuts.json not used, shortcuts left as they are: ${validation.error}`);
+      return result;
+    }
+    result.shortcuts = validation.shortcuts;
+    result.warnings.push(...validation.warnings);
+    former = validation.formerShortcuts;
+  }
+
+  // An alias is POSIX shell syntax; native Windows has no shell config to put it in.
+  if (platform === 'win32') {
+    if (result.shortcuts.length > 0) {
+      result.warnings.push('shell shortcuts are not set up on native Windows');
+    }
+    return result;
+  }
+
+  const shellConfigPath = options.shellConfigPath ?? getPreferredShellConfig()?.path ?? null;
+  result.shellConfigPath = shellConfigPath;
+  if (!shellConfigPath) {
+    if (result.shortcuts.length > 0) {
+      result.success = false;
+      result.error = 'no shell config file found';
+    }
+    return result;
+  }
+
+  try {
+    const content = existsSync(shellConfigPath) ? readFileSync(shellConfigPath, 'utf-8') : '';
+    const pathEnv = options.pathEnv ?? process.env.PATH ?? '';
+    const plan = planShortcutSync({
+      content,
+      former,
+      isTaken: (alias) => {
+        if (isShellBuiltin(alias)) {
+          return 'a shell builtin or keyword';
+        }
+        const program = findExecutable(alias, { env: { PATH: pathEnv }, platform });
+        return program ? `a program in PATH (${program})` : null;
+      },
+      lines: result.shortcuts.map((shortcut) => ({
+        alias: shortcut.alias,
+        line: renderShortcutLine(shortcut, platform),
+      })),
+      pluginName: plugin.pluginName,
+    });
+    result.added = plan.added;
+    result.conflicts = plan.conflicts.map((conflict) =>
+      conflict.line === undefined ? conflict : { ...conflict, reason: `${conflict.reason} of ${shellConfigPath}` },
+    );
+    result.removed = plan.removed;
+    result.unchanged = plan.unchanged;
+    result.updated = plan.updated;
+    if (plan.content !== content) {
+      writeShellConfig(shellConfigPath, plan.content);
+      result.changed = true;
+    }
+  } catch (err) {
+    result.success = false;
+    result.error = (err as Error).message;
+  }
+  return result;
+}
+
+/**
  * Whether a parsed JSON value is an object (not an array, not null)
  * @param value - Parsed JSON value
  * @returns true for a plain object
@@ -682,4 +851,21 @@ function safeReadJson<T>(filePath: string): null | T {
   } catch {
     return null;
   }
+}
+
+/**
+ * Write the shell config in one step: a temp file next to it, renamed over it. A symlinked
+ * config (dotfile managers link ~/.zshrc into a repository) is written at its target, so
+ * the link stays a link, and the file keeps its mode.
+ * @param path - The shell config
+ * @param content - Its new content
+ */
+function writeShellConfig(path: string, content: string): void {
+  const target = existsSync(path) ? realpathSync(path) : path;
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : 0o644;
+  mkdirSync(dirname(target), { recursive: true });
+  const tmpPath = join(dirname(target), `.${basename(target)}.${process.pid}.lt-tmp`);
+  writeFileSync(tmpPath, content);
+  chmodSync(tmpPath, mode);
+  renameSync(tmpPath, target);
 }

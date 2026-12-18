@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Claude Code Plugin Shortcuts",
+  "description": "Shell shortcuts a Claude Code plugin offers. `lt claude plugins` builds every alias line itself from these checked fields and writes it into the plugin's managed block in the user's shell config. A plugin never ships shell text. Copy this file next to shortcuts.json and reference it via \"$schema\": \"./shortcuts.schema.json\".",
+  "type": "object",
+  "required": ["shortcuts"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Reference to this schema file"
+    },
+    "description": {
+      "type": "string",
+      "description": "Description of this shortcuts file"
+    },
+    "formerShortcuts": {
+      "type": "array",
+      "description": "Aliases earlier releases of this plugin shipped and this one no longer does. The lt CLI removes them from the plugin's managed block; nothing outside the block is touched. An alias the plugin still ships wins.",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]{0,15}$"
+      },
+      "uniqueItems": true
+    },
+    "shortcuts": {
+      "type": "array",
+      "description": "Shortcuts to set up",
+      "items": {
+        "type": "object",
+        "required": ["alias", "command", "description"],
+        "properties": {
+          "alias": {
+            "type": "string",
+            "description": "Name typed in the shell. Not set if the name is already a program in PATH, a shell builtin or keyword, or an alias or function outside the managed block. The fixed shortcuts of `lt claude shortcuts` are reserved.",
+            "pattern": "^[a-z][a-z0-9-]{0,15}$",
+            "not": {
+              "enum": ["c", "cc", "cr", "cf"]
+            }
+          },
+          "command": {
+            "type": "string",
+            "description": "Exactly \"/<this plugin>:<command or skill>\". The target must exist in the plugin as commands/<name>.md (nested: \"/<plugin>:<dir>:<name>\") or as skills/<name>/SKILL.md without user-invocable: false. Started as: claude --dangerously-skip-permissions \"<command>\"",
+            "pattern": "^/([A-Za-z0-9][A-Za-z0-9._-]*):([A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)*)$",
+            "maxLength": 128
+          },
+          "description": {
+            "type": "string",
+            "description": "Shown in the CLI output only, never written to the shell config",
+            "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+          },
+          "keepAwake": {
+            "type": "boolean",
+            "description": "Keep the Mac awake while Claude runs: caffeinate -ims runs beside claude and ends with it. macOS only, ignored elsewhere."
+          },
+          "workdir": {
+            "type": "string",
+            "description": "Directory below the home directory to start in, as \"~/...\". The shortcut changes into it in a subshell, so the shell stays where it was.",
+            "pattern": "^~/[A-Za-z0-9._/-]{1,120}$",
+            "not": {
+              "pattern": "\\.\\."
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

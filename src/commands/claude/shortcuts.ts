@@ -12,7 +12,7 @@ import {
  * Claude Code shortcuts (shell aliases)
  * See: https://docs.lennetech.app/claude-code/installation
  */
-const CLAUDE_SHORTCUTS: ShellAlias[] = [
+export const CLAUDE_SHORTCUTS: ShellAlias[] = [
   {
     alias: 'c',
     command: 'claude --dangerously-skip-permissions',

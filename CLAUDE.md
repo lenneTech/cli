@@ -1656,6 +1656,25 @@ cleanup on 2026-10-18 was undone seven minutes later by exactly that.
 - `CLAUDE_CONFIG_DIR` (`claude-cli.ts#getClaudeConfigDir`) counts for settings, cache and
   marketplace clones alike.
 
+### `lt claude plugins` writes plugin shortcuts into the shell config, never shell text from a plugin <!-- Added: 2026-12-18 -->
+`setupShortcuts` (`plugin-utils.ts`) turns a plugin's `shortcuts.json` into aliases in a managed
+block per plugin (ADR-046, logic in `src/lib/plugin-shortcuts.ts`). The public marketplace takes
+outside pull requests, so a plugin's file is untrusted input that lands in every team member's
+`.zshrc`.
+
+- **The line is built only by `renderShortcutLine`**, from fields `validatePluginShortcuts` checked
+  (alias, `/<this plugin>:<command or skill>`, `~/…` workdir, `keepAwake`). Never add a field that
+  is copied into the line as text. Every character class in those patterns is chosen so nothing in
+  the line needs quoting; widen one only with a test that runs the result in a real shell.
+- **`claude` stays a shell word inside a subshell.** `caffeinate -ims claude …` would start the
+  binary from PATH and skip a `claude` function or alias (a gateway wrapper), and a `cd` outside a
+  subshell moves the user's terminal. The real-shell tests in `plugin-shortcuts.test.ts` guard both.
+- **Only lines between the block markers are lt's.** Nothing outside is changed; a name that is a
+  program in PATH, a builtin, or defined outside the block is not set. An alias followed by a
+  function of the same name stops zsh reading the rest of `.zshrc` (parse error).
+- `schemas/shortcuts.schema.json` is the copy plugins put next to their file; its patterns are
+  tested against the validator's constants.
+
 ### Never interpolate a value into `system.run` — use `execArgs` <!-- Added: 2026-10-19 -->
 gluegun's `system.run` hands its string to `child_process.exec`, i.e. `/bin/sh` or `cmd.exe`.
 Branch names, remote URLs, project paths and commit messages used to be interpolated into it,

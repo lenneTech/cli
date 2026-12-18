@@ -4,7 +4,7 @@
  */
 import { appendFileSync, existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
-import { basename, join } from 'path';
+import { basename, join, resolve } from 'path';
 
 /**
  * Shell alias definition
@@ -199,10 +199,17 @@ export function detectShellConfigs(): ShellConfigFile[] {
 
 /**
  * Get the preferred shell config file for the current user
- * Returns the first existing config, or suggests a default
+ * Returns the first existing config, or suggests a default.
+ * `LT_SHELL_CONFIG` names the file directly; the test setup points it at a temp file, so no
+ * test can write aliases or exports into the developer's own shell config.
  * @returns The preferred shell config file info, or null if none found
  */
 export function getPreferredShellConfig(): null | ShellConfigFile {
+  const override = process.env.LT_SHELL_CONFIG?.trim();
+  if (override) {
+    const path = resolve(override);
+    return { exists: existsSync(path), path, shell: basename(path).includes('bash') ? 'bash' : 'zsh' };
+  }
   const configs = detectShellConfigs();
   return configs.find((c) => c.exists) || configs[0] || null;
 }

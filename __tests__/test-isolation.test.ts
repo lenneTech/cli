@@ -7,6 +7,7 @@ import { getClaudeConfigDir } from '../src/lib/claude-cli';
 import { paths as devStatePaths } from '../src/lib/dev-state';
 import { getLtConfigDir, getMarketplaceConfigPath } from '../src/lib/marketplace-config';
 import { getPermissionLedgerPath } from '../src/lib/plugin-permissions';
+import { getPreferredShellConfig } from '../src/lib/shell-config';
 import config from '../vitest.config.mts';
 import manualConfig from '../vitest.manual.config.mts';
 
@@ -34,6 +35,7 @@ describe('test isolation', () => {
       permissionLedger: getPermissionLedgerPath(),
       registry: devStatePaths.registry,
       sessionSalt: process.env.LT_DEV_SESSION_SALT_PATH ?? '',
+      shellConfig: getPreferredShellConfig()?.path ?? '',
     };
     const outside = Object.entries(resolved).filter(([, path]) => !insideTemp(path));
     expect(outside).toEqual([]);

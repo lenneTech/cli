@@ -21,6 +21,8 @@ import {
   processPostInstall,
   readPluginContents,
   setupPermissions,
+  setupShortcuts,
+  ShortcutSetupResult,
 } from '../../lib/plugin-utils';
 import { getPreferredShellConfig } from '../../lib/shell-config';
 
@@ -31,9 +33,15 @@ async function installPlugin(
   plugin: PluginConfig,
   cli: string,
   toolbox: ExtendedGluegunToolbox,
-): Promise<{ action: string; contents: PluginContents; postInstall: null | PostInstallResult; success: boolean }> {
+): Promise<{
+  action: string;
+  contents: PluginContents;
+  postInstall: null | PostInstallResult;
+  shortcuts: null | ShortcutSetupResult;
+  success: boolean;
+}> {
   const {
-    print: { error, info, spin },
+    print: { error, info, spin, warning },
   } = toolbox;
 
   // Step 1: Install or update plugin.
@@ -63,7 +71,7 @@ async function installPlugin(
     info(`  /plugin marketplace add ${plugin.marketplaceRepo}`);
     info(`  /plugin install ${fullPluginName}`);
     info(`  /plugin update ${fullPluginName}`);
-    return { action: 'failed', contents: EMPTY_PLUGIN_CONTENTS, postInstall: null, success: false };
+    return { action: 'failed', contents: EMPTY_PLUGIN_CONTENTS, postInstall: null, shortcuts: null, success: false };
   }
 
   // Step 2: Read plugin contents
@@ -107,10 +115,57 @@ async function installPlugin(
     info(`  not written (uses \${CLAUDE_PLUGIN_ROOT}, Claude will ask): ${permResult.skipped.length} rule(s)`);
   }
 
-  // Step 4: Process post-installation requirements (for LSP plugins, etc.)
+  // Step 4: Sync shell shortcuts. Also for a plugin without shortcuts.json (any more): a
+  // block an earlier run wrote for it has to go. The lines come from the CLI, see
+  // plugin-shortcuts.ts; names that already mean something in the shell are not set.
+  const shortcutSpinner = spin(`Configuring shortcuts for ${plugin.pluginName}`);
+  const shortcutResult = setupShortcuts(plugin, pluginContents);
+  const shortcutChanges = [
+    shortcutResult.added.length > 0 ? `${shortcutResult.added.length} added` : '',
+    shortcutResult.updated.length > 0 ? `${shortcutResult.updated.length} updated` : '',
+    shortcutResult.removed.length > 0 ? `${shortcutResult.removed.length} removed` : '',
+  ].filter(Boolean);
+  if (!shortcutResult.success) {
+    shortcutSpinner.fail(`Failed to configure shortcuts for ${plugin.pluginName}: ${shortcutResult.error}`);
+  } else if (shortcutChanges.length > 0) {
+    shortcutSpinner.succeed(
+      `Shortcuts configured for ${plugin.pluginName} in ${shortcutResult.shellConfigPath} (${shortcutChanges.join(', ')})`,
+    );
+  } else if (shortcutResult.unchanged.length > 0) {
+    shortcutSpinner.succeed(`Shortcuts already configured for ${plugin.pluginName}`);
+  } else {
+    shortcutSpinner.stop();
+  }
+  const describeShortcut = (alias: string) => {
+    const description = shortcutResult.shortcuts.find((shortcut) => shortcut.alias === alias)?.description;
+    return description ? `${alias} - ${description}` : alias;
+  };
+  for (const alias of shortcutResult.added) {
+    info(`  added: ${describeShortcut(alias)}`);
+  }
+  for (const alias of shortcutResult.updated) {
+    info(`  updated: ${describeShortcut(alias)}`);
+  }
+  for (const alias of shortcutResult.removed) {
+    info(`  removed: ${alias}`);
+  }
+  for (const { alias, reason } of shortcutResult.conflicts) {
+    info(`  not set: ${alias}, already ${reason}`);
+  }
+  for (const message of shortcutResult.warnings) {
+    warning(`  shortcuts: ${message}`);
+  }
+
+  // Step 5: Process post-installation requirements (for LSP plugins, etc.)
   const postInstallResult = processPostInstall(plugin.pluginName, toolbox);
 
-  return { action: pluginAction, contents: pluginContents, postInstall: postInstallResult, success: true };
+  return {
+    action: pluginAction,
+    contents: pluginContents,
+    postInstall: postInstallResult,
+    shortcuts: shortcutResult,
+    success: true,
+  };
 }
 
 /**
@@ -302,6 +357,7 @@ const PluginsCommand: GluegunCommand = {
       contents: PluginContents;
       plugin: PluginConfig;
       postInstall: null | PostInstallResult;
+      shortcuts: null | ShortcutSetupResult;
       success: boolean;
     }> = [];
 
@@ -313,6 +369,7 @@ const PluginsCommand: GluegunCommand = {
           contents: EMPTY_PLUGIN_CONTENTS,
           plugin,
           postInstall: null,
+          shortcuts: null,
           success: false,
         });
         continue;
@@ -390,18 +447,34 @@ const PluginsCommand: GluegunCommand = {
 
     // Show next steps
     if (successCount > 0) {
-      info('');
-      info('Next:');
+      const steps: string[] = [];
+      // Shell configs whose shortcuts changed in this run
+      const sourceConfigs = new Set(
+        successfulResults
+          .filter((result) => result.shortcuts?.changed && result.shortcuts.shellConfigPath)
+          .map((result) => result.shortcuts?.shellConfigPath as string),
+      );
       if (envVarsResult.needed && !envVarsResult.configured) {
-        info('  1. Set required environment variables (see above)');
-        info('  2. Restart Claude Code to activate the plugins');
+        steps.push('Set required environment variables (see above)');
       } else if (envVarsResult.configured || allMissingEnvVars.size > 0) {
         const shellConfig = getPreferredShellConfig();
-        const sourceCmd = shellConfig ? `source ${shellConfig.path}` : 'source your shell config';
-        info(`  1. Restart your terminal or run: ${sourceCmd}`);
-        info('  2. Restart Claude Code to activate the plugins');
+        if (shellConfig) {
+          sourceConfigs.add(shellConfig.path);
+        } else {
+          steps.push('Restart your terminal or run: source your shell config');
+        }
+      }
+      for (const path of sourceConfigs) {
+        steps.push(`Restart your terminal or run: source ${path}`);
+      }
+      steps.push('Restart Claude Code to activate the plugins');
+
+      info('');
+      info('Next:');
+      if (steps.length === 1) {
+        info(`  ${steps[0]}`);
       } else {
-        info('  Restart Claude Code to activate the plugins');
+        steps.forEach((step, index) => info(`  ${index + 1}. ${step}`));
       }
     }
     info('');

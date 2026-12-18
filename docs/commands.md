@@ -2220,6 +2220,49 @@ A plugin's `permissions.json` is synced into Claude Code's user `settings.json` 
 - Rules older lt versions installed before that record existed are named by the plugin itself, in an optional `formerPatterns` list of strings in its `permissions.json` (e.g. `"formerPatterns": ["Bash(curl:*)", "Bash(rm:*)"]`). lt removes each of them once, unless the plugin still ships it. Add one back by hand if you want it; lt leaves it alone after that.
 - If `settings.json` is not valid JSON, lt leaves it unchanged and reports an error.
 
+**Shell shortcuts:**
+A plugin can offer shell shortcuts that start Claude Code with one of its own commands or skills. It lists them in an optional `shortcuts.json` next to `permissions.json`; the schema is [`schemas/shortcuts.schema.json`](../schemas/shortcuts.schema.json), which a plugin copies next to the file:
+
+```json
+{
+  "$schema": "./shortcuts.schema.json",
+  "description": "Shell shortcuts of example-plugin, installed by `lt claude plugins`.",
+  "shortcuts": [
+    {
+      "alias": "exd",
+      "command": "/example-plugin:do-thing",
+      "description": "Run do-thing in the example repository",
+      "workdir": "~/code/example",
+      "keepAwake": true
+    }
+  ],
+  "formerShortcuts": ["exold"]
+}
+```
+
+A plugin never ships shell text. lt builds each line itself from these fields and skips an entry with a warning if one of them does not pass:
+
+- `alias`: `^[a-z][a-z0-9-]{0,15}$`, not one of the fixed shortcuts `c`, `cc`, `cr`, `cf`.
+- `command`: exactly `/<this plugin>:<name>`, where `<name>` is a command of the plugin (`commands/<name>.md`, nested as `<dir>:<name>`) or a skill with a `SKILL.md` that does not set `user-invocable: false`. A command of another plugin is refused.
+- `workdir` (optional): `~/` followed by letters, digits, `.`, `_`, `-` and `/`, at most 120 characters, without `..`.
+- `keepAwake` (optional, boolean): on macOS, `caffeinate -ims` runs beside Claude and ends with it. Ignored on other systems.
+- `description`: shown in the output of `lt claude plugins`, never written to the shell config.
+
+Each plugin gets one managed block in the preferred shell config (`~/.zshrc`, else `~/.bashrc`, `~/.bash_profile`, `~/.profile`):
+
+```bash
+# Claude Code plugin shortcuts (example-plugin) - Added by lenne.tech CLI
+alias exd='( cd "$HOME/code/example" || exit 1; caffeinate -ims & _ka=$!; trap "kill $_ka 2>/dev/null" EXIT INT TERM; claude --dangerously-skip-permissions "/example-plugin:do-thing" )'
+# End of Claude Code plugin shortcuts (example-plugin)
+```
+
+The line calls `claude` by name, so a shell function or alias called `claude` still applies (`caffeinate -ims claude …` would start the binary from PATH). The subshell keeps your terminal in its directory. Without `keepAwake` (or on Linux) the `caffeinate` part is missing; without `workdir` the `cd` is missing, and without both there is no subshell: `alias exd='claude --dangerously-skip-permissions "/example-plugin:do-thing"'`.
+
+- A shortcut that is missing is added, a changed one has its line replaced, and one the plugin no longer ships (or names in `formerShortcuts`) is removed from the block. A block left empty is removed. Each change is listed as `added:`, `updated:` or `removed:`, followed by a hint to run `source <config>`.
+- lt changes nothing outside the block. A name that already means something is not set and only reported as `not set:`: a program in `PATH`, a shell builtin or keyword, or an alias or function of that name outside the block (`alias exd=…`, `exd() {…}`, `function exd …`), including another plugin's block. A line the block already has for such a name is removed, so the existing one keeps working.
+- lt only counts lines between the two marker lines as its own (a block written by hand with only the first marker line reaches up to the last `alias` line directly below it; lt adds the end line). To hand an existing shortcut over to lt, delete your own definition and run `lt claude plugins` again.
+- If `shortcuts.json` is not valid JSON, the block stays as it is. On native Windows no shortcuts are set.
+
 **Examples:**
 ```bash
 # Install all recommended plugins (lenne.Tech + recommended external)
@@ -2291,6 +2334,8 @@ lt claude shortcuts
 | `cr` | `claude --dangerously-skip-permissions --resume` | Select and resume previous session |
 
 **Note:** These shortcuts use `--dangerously-skip-permissions` which enables autonomous operation by bypassing permission prompts. Ensure you have proper data backups before using them.
+
+Plugins can add shortcuts of their own; `lt claude plugins` sets them up in a separate block per plugin (see [Shell shortcuts](#lt-claude-plugins)). No plugin can take `c`, `cc`, `cr` or `cf`.
 
 **Examples:**
 ```bash
