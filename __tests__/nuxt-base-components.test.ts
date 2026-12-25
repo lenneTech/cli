@@ -1,5 +1,6 @@
 /**
- * `lt components add` / `lt blocks add` (src/lib/nuxt-base-components.ts). Four defects, measured
+ * `lt components add` (src/lib/nuxt-base-components.ts; `lt blocks add` used the same path until
+ * the library's auth blocks were removed, see removed-blocks.test.ts). Four defects, measured
  * on 2026-12-13 in an export of the nuxt-base-starter template with all 26 entries:
  * - `packageName.split('@')[0]` gave '' for a scoped spec (`@tanstack/vue-table@8`), so the package
  *   never counted as installed and `pnpm add` ran on every call, through a shell, with a value
@@ -494,7 +495,7 @@ describe('addFromLibrary (what the exit code is based on)', () => {
       '/components/Button.vue': '<template><button /></template>\n',
     });
     const { toolbox } = stubToolbox();
-    expect(await addFromLibrary(toolbox, 'components', 'Button', true)).toBe(true);
+    expect(await addFromLibrary(toolbox, 'Button', true)).toBe(true);
     expect(existsSync(join(root, 'app', 'components', 'Button.vue'))).toBe(true);
   });
 
@@ -502,19 +503,19 @@ describe('addFromLibrary (what the exit code is based on)', () => {
     inProject();
     route({ '/contents/components': [{ name: 'Button.vue', type: 'file' }] });
     const { messages, toolbox } = stubToolbox();
-    expect(await addFromLibrary(toolbox, 'components', 'Buton', true)).toBe(false);
+    expect(await addFromLibrary(toolbox, 'Buton', true)).toBe(false);
     expect(messages.find((m) => m.level === 'error')?.text).toMatch(/No component "Buton".*Available: Button/);
   });
 
   it('fails on a rate limit and says so', async () => {
     inProject();
     route({
-      '/contents/blocks': Object.assign(new Error('Request failed with status code 403'), {
+      '/contents/components': Object.assign(new Error('Request failed with status code 403'), {
         response: { headers: { 'x-ratelimit-remaining': '0' }, status: 403 },
       }),
     });
     const { messages, toolbox } = stubToolbox();
-    expect(await addFromLibrary(toolbox, 'blocks', 'BlockLogin', true)).toBe(false);
+    expect(await addFromLibrary(toolbox, 'Button', true)).toBe(false);
     expect(messages.find((m) => m.level === 'error')?.text).toMatch(/rate limit reached/);
   });
 
@@ -522,16 +523,13 @@ describe('addFromLibrary (what the exit code is based on)', () => {
     inProject();
     route({ '/config.json': { config: {} }, '/contents/components': [{ name: 'Button.vue', type: 'file' }] });
     const { toolbox } = stubToolbox();
-    expect(await addFromLibrary(toolbox, 'components', 'Button', true)).toBe(false);
+    expect(await addFromLibrary(toolbox, 'Button', true)).toBe(false);
   });
 });
 
-describe('lt components add / lt blocks add exit 1 on failure', () => {
-  it.each([
-    ['components', '../src/commands/components/add'],
-    ['blocks', '../src/commands/blocks/add'],
-  ])('%s', async (_kind, modulePath) => {
-    const { default: command } = await import(modulePath);
+describe('lt components add exits 1 on failure', () => {
+  it('on a name the library does not have', async () => {
+    const { default: command } = await import('../src/commands/components/add');
     route404();
     vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const previous = process.exitCode;

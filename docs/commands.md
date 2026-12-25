@@ -30,7 +30,7 @@ This document provides a comprehensive reference for all `lt` CLI commands. For 
 - [Directus Commands](#directus-commands)
 - [TypeScript Commands](#typescript-commands)
 - [Claude Commands](#claude-commands)
-- [Blocks & Components](#blocks--components)
+- [Components](#components)
 - [Template Commands](#template-commands)
 - [Other Commands](#other-commands)
 
@@ -2350,9 +2350,9 @@ cr       # Resume a previous session
 
 ---
 
-## Blocks & Components
+## Components
 
-Both commands copy files from the lenne.Tech component library, [lenneTech/nuxt-base-components](https://github.com/lenneTech/nuxt-base-components), into a Nuxt project. They read its `main` branch, unpinned, so every push there reaches the next run. Run them in the root of the Nuxt app (the directory with `nuxt.config.ts` and `package.json`).
+`lt components add` copies files from the lenne.Tech component library, [lenneTech/nuxt-base-components](https://github.com/lenneTech/nuxt-base-components), into a Nuxt project. It reads its `main` branch, unpinned, so every push there reaches the next run. Run it in the root of the Nuxt app (the directory with `nuxt.config.ts` and `package.json`).
 
 What a run does:
 - Copies the entry, plus everything its `config.json` names: further components and composables.
@@ -2363,7 +2363,6 @@ Where the files go:
 | Library folder | Project folder | Example |
 |---|---|---|
 | `components/` | `components/` or `*/components` (`app/components`) | `Form/FormInput.vue` → `app/components/Form/FormInput.vue` |
-| `blocks/` | `pages/` or `*/pages` (`app/pages`), in kebab case without the `block-` prefix | `BlockLogin.vue` → `app/pages/login.vue` |
 | `composables/` | `composables/` or `*/composables` (`app/composables`) | `use-modal.ts` → `app/composables/use-modal.ts` |
 
 An existing file is never overwritten.
@@ -2371,24 +2370,6 @@ An existing file is never overwritten.
 **Exit code:** 1 when the run fails: the listing or a file cannot be loaded, an install fails, or the name is no entry of the library (the message lists the available ones). Declining a prompt is no failure.
 
 **GitHub API limit:** the file listing uses the GitHub API, which allows 60 requests per hour and address without a token. Adding every entry takes about 32. Set `GITHUB_TOKEN` or `GH_TOKEN` (for example `GITHUB_TOKEN=$(gh auth token)`) to raise the limit to 5000. The token goes to `api.github.com` only.
-
-### `lt blocks add`
-
-Adds a page block (login, registration, password reset, …) to your project from the component library.
-
-**Usage:**
-```bash
-lt blocks add [block-name] [options]
-```
-
-**Options:**
-| Option | Description |
-|--------|-------------|
-| `--noConfirm` | Skip confirmation prompts (auto-install dependencies) |
-
-**Configuration:** `commands.blocks.add.noConfirm`, `defaults.noConfirm`
-
----
 
 ### `lt components add`
 
@@ -2405,6 +2386,10 @@ lt components add [component-name] [options]
 | `--noConfirm` | Skip confirmation prompts (auto-install dependencies) |
 
 **Configuration:** `commands.components.add.noConfirm`, `defaults.noConfirm`
+
+### `lt blocks add` (removed)
+
+The auth blocks it copied (BlockLogin, BlockRegister, BlockPasswordReset, BlockPasswordSet) were removed from nuxt-base-components. The auth pages live in one place now: nuxt-base-starter ships them under `app/pages/auth/` (login, register, forgot-password, reset-password, 2fa, verify-email, …), built on `useLtAuth` from `@lenne.tech/nuxt-extensions`, so a project created with `lt fullstack init` or `lt frontend nuxt` has them already. `lt blocks` and `lt blocks add` only say so and exit 1, so a script that still calls them fails instead of reading the run as success. The config key `commands.blocks.add` is gone; `lt config validate` reports it as an unknown key.
 
 ---
 

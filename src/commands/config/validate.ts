@@ -10,9 +10,6 @@ import { loadYaml } from '../../lib/yaml';
  */
 const KNOWN_KEYS: Record<string, Record<string, any>> = {
   commands: {
-    blocks: {
-      add: { noConfirm: 'boolean' },
-    },
     components: {
       add: { noConfirm: 'boolean' },
     },

@@ -22,7 +22,7 @@ const AddComponentCommand: GluegunCommand = {
 
     const componentName = parameters.first;
     // A failed download, a rate limit, a failed install or an unknown name exits 1.
-    if (!(await addFromLibrary(toolbox, 'components', componentName, noConfirm))) {
+    if (!(await addFromLibrary(toolbox, componentName, noConfirm))) {
       failRun(toolbox);
     }
 

@@ -248,7 +248,7 @@ Monorepo Subprojects:
 | **Qdrant** | `lt qdrant stats`, `qdrant delete` |
 | **Directus** | `lt directus docker-setup`, `directus typegen`, `directus sync`, `directus remove` |
 | **Deployment** | `lt deployment create` (TurboOps config + GitLab pipeline) |
-| **Blocks/Components** | `lt blocks add`, `lt components add` |
+| **Components** | `lt components add` |
 | **Tools** | `lt tools regex`, `tools sha256`, `tools jwt-read`, `tools crypt`, `tools install-scripts` |
 | **Docs** | `lt docs open` |
 | **Claude** | `lt claude shortcuts`, `lt claude plugins` |
@@ -868,7 +868,7 @@ After the PR is merged, the next `/lt-dev:backend:update-nest-server-core` or `/
 | nest-server starter | https://github.com/lenneTech/nest-server-starter |
 | nuxt-extensions module | https://github.com/lenneTech/nuxt-extensions |
 | nuxt-base starter | https://github.com/lenneTech/nuxt-base-starter |
-| nuxt-base-components (source of `lt components add` / `lt blocks add`) | https://github.com/lenneTech/nuxt-base-components |
+| nuxt-base-components (source of `lt components add`) | https://github.com/lenneTech/nuxt-base-components |
 | ng-base library (Angular) | https://github.com/lenneTech/ng-base |
 | ng-base starter (Angular) | https://github.com/lenneTech/ng-base-starter |
 | lt-monorepo template | https://github.com/lenneTech/lt-monorepo |

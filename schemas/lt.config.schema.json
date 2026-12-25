@@ -65,24 +65,6 @@
       "type": "object",
       "description": "Command-specific configuration",
       "properties": {
-        "blocks": {
-          "type": "object",
-          "description": "Blocks-related configuration",
-          "properties": {
-            "add": {
-              "type": "object",
-              "description": "Configuration for 'lt blocks add' command",
-              "properties": {
-                "noConfirm": {
-                  "type": "boolean",
-                  "description": "Skip confirmation prompts when adding blocks"
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
         "components": {
           "type": "object",
           "description": "Components-related configuration",

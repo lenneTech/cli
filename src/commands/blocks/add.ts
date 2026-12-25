@@ -1,36 +1,19 @@
 import { GluegunCommand } from 'gluegun';
 
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
-import { failRun } from '../../lib/fail-run';
-import { addFromLibrary } from '../../lib/nuxt-base-components';
+import { reportRemovedBlocks } from '../../lib/removed-blocks';
 
+/**
+ * Removed: the auth blocks left lenneTech/nuxt-base-components (see `src/lib/removed-blocks.ts`).
+ * Kept as a notice that exits 1, so a script calling it does not read the run as success. Hidden,
+ * so shell completion no longer offers it. The exit code comes from `failRun` alone, without
+ * `process.exit()`, as on every failure path (ADR-023).
+ */
 const AddBlockCommand: GluegunCommand = {
-  description: 'Add Nuxt block',
+  description: 'Show where auth blocks went',
+  hidden: true,
   name: 'add',
-  run: async (toolbox: ExtendedGluegunToolbox) => {
-    const { config, parameters } = toolbox;
-
-    // Load configuration
-    const ltConfig = config.loadConfig();
-
-    // Determine noConfirm with priority: CLI > config > global > default (false)
-    const noConfirm = config.getNoConfirm({
-      cliValue: parameters.options.noConfirm,
-      commandConfig: ltConfig?.commands?.blocks?.add,
-      config: ltConfig,
-    });
-
-    const blockName = parameters.first;
-    // A failed download, a rate limit, a failed install or an unknown name exits 1.
-    if (!(await addFromLibrary(toolbox, 'blocks', blockName, noConfirm))) {
-      failRun(toolbox);
-    }
-
-    if (!parameters.options.fromGluegunMenu) {
-      process.exit();
-    }
-    return `added block ${blockName || 'selected'}`;
-  },
+  run: async (toolbox: ExtendedGluegunToolbox) => reportRemovedBlocks(toolbox),
 };
 
 export default AddBlockCommand;

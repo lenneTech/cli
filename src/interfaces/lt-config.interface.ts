@@ -24,21 +24,6 @@ export interface LtConfig {
    */
   commands?: {
     /**
-     * Blocks-related configuration
-     */
-    blocks?: {
-      /**
-       * Configuration for 'lt blocks add' command
-       */
-      add?: {
-        /**
-         * Skip confirmation prompts when adding blocks
-         */
-        noConfirm?: boolean;
-      };
-    };
-
-    /**
      * Components-related configuration
      */
     components?: {
@@ -853,7 +838,7 @@ export interface LtConfig {
 
     /**
      * Skip confirmation prompts globally
-     * Used by: blocks/add, components/add, config/init, git/get, git/squash, git/create, git/clear, git/force-pull, git/rebase, git/rename, git/reset, git/undo, npm/reinit
+     * Used by: components/add, config/init, git/get, git/squash, git/create, git/clear, git/force-pull, git/rebase, git/rename, git/reset, git/undo, npm/reinit
      */
     noConfirm?: boolean;
 

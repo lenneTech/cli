@@ -1,7 +1,8 @@
 /**
- * `lt blocks add` and `lt components add`: copy files from lenneTech/nuxt-base-components (the
- * `main` branch, unpinned) into a Nuxt project, together with what its `config.json` names for
- * each entry: npm packages, composables and further components.
+ * `lt components add`: copy files from lenneTech/nuxt-base-components (the `main` branch,
+ * unpinned) into a Nuxt project, together with what its `config.json` names for each entry: npm
+ * packages, composables and further components. (`lt blocks add` copied the library's auth blocks
+ * until they were removed there; it is a notice now, see `removed-blocks.ts`.)
  *
  * Four rules, each from a failure measured on 2026-12-13 in an export of the nuxt-base-starter
  * template with all entries:
@@ -63,8 +64,6 @@ export interface LibraryEntryConfig {
   npm?: string[];
 }
 
-export type LibraryKind = 'blocks' | 'components';
-
 /** `vite.optimizeDeps.include` / `exclude` as `nuxt.config.ts` writes them. */
 export interface OptimizeDepsLists {
   exclude: string[];
@@ -94,35 +93,33 @@ const PACKAGE_SPEC = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*(?:@[\w
 const PLAIN_PACKAGE_IMPORT = /^(?:@[\w.~-]+\/)?[\w.~-]+(?:\/[\w.~@+-]+)*$/;
 
 /**
- * Copy one entry of the library, with everything its `config.json` names, then add the copied
- * files' imports to `vite.optimizeDeps.include`.
+ * Copy one component (or folder of components) of the library, with everything its `config.json`
+ * names, then add the copied files' imports to `vite.optimizeDeps.include`.
  *
  * @returns false on any failure and when `name` is no entry of the library; the command then
  *   exits 1. Declining a prompt is no failure.
  */
 export async function addFromLibrary(
   toolbox: ExtendedGluegunToolbox,
-  kind: LibraryKind,
   name: number | string | undefined,
   noConfirm = false,
 ): Promise<boolean> {
   const { print, prompt } = toolbox;
-  const label = kind === 'blocks' ? 'block' : 'component';
   const run: CopyRun = { written: [] };
 
   try {
-    const listSpinner = print.spin(`Load ${label} selection from GitHub...`);
+    const listSpinner = print.spin('Load component selection from GitHub...');
     let entries: FileInfo[];
     try {
-      entries = await getFileInfo(kind);
+      entries = await getFileInfo();
     } catch (error) {
-      listSpinner.fail(`Could not load the ${label} selection from GitHub`);
+      listSpinner.fail('Could not load the component selection from GitHub');
       throw error;
     }
-    listSpinner.succeed(`${label[0].toUpperCase()}${label.slice(1)} selection loaded from GitHub`);
+    listSpinner.succeed('Component selection loaded from GitHub');
 
     if (entries.length === 0) {
-      print.error(`No ${label} found in lenneTech/nuxt-base-components.`);
+      print.error('No component found in lenneTech/nuxt-base-components.');
       return false;
     }
 
@@ -130,7 +127,7 @@ export async function addFromLibrary(
     if (name === undefined || name === null || name === '') {
       const response = await prompt.ask({
         choices: entries,
-        message: `Which ${label} would you like to add?`,
+        message: 'Which component would you like to add?',
         name: 'entry',
         type: 'select',
       });
@@ -143,30 +140,30 @@ export async function addFromLibrary(
     const selected = entries.find((e) => e.name.toLowerCase() === lower || e.name.toLowerCase() === `${lower}.vue`);
     if (!selected) {
       const available = entries.map((e) => e.name.replace(/\.vue$/, '')).join(', ');
-      print.error(`No ${label} "${wanted}" in lenneTech/nuxt-base-components. Available: ${available}`);
+      print.error(`No component "${wanted}" in lenneTech/nuxt-base-components. Available: ${available}`);
       return false;
     }
 
     if (selected.type === 'dir') {
       print.success(`The directory ${selected.name} has been selected.`);
-      const directoryFiles = await getFileInfo(kind, selected.name);
+      const directoryFiles = await getFileInfo(selected.name);
       if (directoryFiles.length === 0) {
         print.error(`The directory ${selected.name} is empty.`);
         return false;
       }
       for (const file of directoryFiles) {
-        await copyFile({ name: `${selected.name}/${file.name}`, type: 'dir' }, toolbox, kind, noConfirm, run);
+        await copyFile({ name: `${selected.name}/${file.name}`, type: 'dir' }, toolbox, noConfirm, run);
       }
       print.success(`All files from the directory ${selected.name} have been copied.`);
     } else {
-      print.success(`The ${label} ${selected.name} was selected.`);
-      await copyFile(selected, toolbox, kind, noConfirm, run);
+      print.success(`The component ${selected.name} was selected.`);
+      await copyFile(selected, toolbox, noConfirm, run);
     }
 
     await addOptimizeDepsEntries(process.cwd(), run.written, toolbox);
     return true;
   } catch (error) {
-    print.error(`Error when adding the ${label}: ${(error as Error)?.message ?? String(error)}`);
+    print.error(`Error when adding the component: ${(error as Error)?.message ?? String(error)}`);
     return false;
   }
 }
@@ -266,48 +263,39 @@ export async function copyComposable(
 }
 
 /**
- * Copy a file (block or component) from GitHub to local directory
+ * Copy a component file from GitHub to the local components directory
  */
 export async function copyFile(
   file: FileInfo,
   toolbox: ExtendedGluegunToolbox,
-  type: LibraryKind,
   noConfirm = false,
   run?: CopyRun,
 ): Promise<string> {
   const { print } = toolbox;
-  const label = type === 'blocks' ? 'block' : 'component';
 
-  const config = await getConfigForFile(file.name, toolbox, label);
+  const config = await getConfigForFile(file.name, toolbox);
   if (config) {
-    await processConfig(config, toolbox, type, noConfirm, run);
+    await processConfig(config, toolbox, noConfirm, run);
   }
 
-  const loadSpinner = print.spin(`Load ${label} ${file.name} from GitHub...`);
+  const loadSpinner = print.spin(`Load component ${file.name} from GitHub...`);
   let sourceCode: string;
   try {
-    sourceCode = await download(`${type}/${file.name}`);
+    sourceCode = await download(`components/${file.name}`);
   } catch (error) {
-    loadSpinner.fail(`Could not load ${label} ${file.name} from GitHub`);
+    loadSpinner.fail(`Could not load component ${file.name} from GitHub`);
     throw error;
   }
-  loadSpinner.succeed(`${label[0].toUpperCase()}${label.slice(1)} ${file.name} loaded from GitHub`);
+  loadSpinner.succeed(`Component ${file.name} loaded from GitHub`);
 
-  const targetDirectory = targetDirectoryFor(type === 'blocks' ? 'pages' : 'components');
-  let targetName = file.name;
-  if (type === 'blocks') {
-    targetName = file.name
-      .replace(/([a-z])([A-Z])/g, '$1-$2')
-      .toLowerCase()
-      .replace(/^block-/, '');
-  }
-  const targetPath = path.join(targetDirectory, targetName);
+  const targetDirectory = targetDirectoryFor('components');
+  const targetPath = path.join(targetDirectory, file.name);
   if (!isPathInside(targetDirectory, targetPath)) {
-    throw new Error(`The ${label} "${file.name}" leaves ${targetDirectory}; refused.`);
+    throw new Error(`The component "${file.name}" leaves ${targetDirectory}; refused.`);
   }
 
   if (fs.existsSync(targetPath)) {
-    print.info(`The ${label} ${file.name} already exists`);
+    print.info(`The component ${file.name} already exists`);
     run?.written.push(targetPath);
     return targetPath;
   }
@@ -315,7 +303,7 @@ export async function copyFile(
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   fs.writeFileSync(targetPath, sourceCode);
   run?.written.push(targetPath);
-  print.success(`The ${label} ${targetName} was copied to ${targetPath}`);
+  print.success(`The component ${file.name} was copied to ${targetPath}`);
   return targetPath;
 }
 
@@ -349,15 +337,11 @@ export async function getConfig(): Promise<LibraryConfig> {
 }
 
 /**
- * Get configuration for a specific block or component
+ * Get configuration for a specific component
  */
-export async function getConfigForFile(
-  fileName: string,
-  toolbox: ExtendedGluegunToolbox,
-  type: 'block' | 'component',
-): Promise<LibraryEntryConfig> {
+export async function getConfigForFile(fileName: string, toolbox: ExtendedGluegunToolbox): Promise<LibraryEntryConfig> {
   const { print } = toolbox;
-  const configSpinner = print.spin(`Checking the config for ${type}...`);
+  const configSpinner = print.spin('Checking the config for component...');
   let data: LibraryConfig;
   try {
     data = await getConfig();
@@ -372,16 +356,12 @@ export async function getConfigForFile(
 }
 
 /**
- * Get file info from GitHub API for blocks or components
+ * Get file info from the GitHub API for the components (or one folder of them)
  */
-export async function getFileInfo(
-  type: LibraryKind,
-  subPath?: string,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<FileInfo[]> {
+export async function getFileInfo(subPath?: string, env: NodeJS.ProcessEnv = process.env): Promise<FileInfo[]> {
   const { headers, tokenVar } = githubApiAccess(env);
   try {
-    const response = await axios.get<FileInfo[]>(`${GITHUB_API_URL}/${type}${subPath ? `/${subPath}` : ''}`, {
+    const response = await axios.get<FileInfo[]>(`${GITHUB_API_URL}/components${subPath ? `/${subPath}` : ''}`, {
       headers,
     });
     return response.data.map(({ name, type: fileType }) => ({ name, type: fileType }));
@@ -557,7 +537,6 @@ export function packageNameOf(spec: string): string {
 export async function processConfig(
   config: LibraryEntryConfig,
   toolbox: ExtendedGluegunToolbox,
-  type: LibraryKind,
   noConfirm = false,
   run?: CopyRun,
 ): Promise<void> {
@@ -572,12 +551,12 @@ export async function processConfig(
   for (const component of config?.components ?? []) {
     if (component.endsWith('/*')) {
       const folderName = component.split('/')[0];
-      const directoryFiles = await getFileInfo('components', folderName);
+      const directoryFiles = await getFileInfo(folderName);
       for (const file of directoryFiles) {
-        await copyFile({ name: `${folderName}/${file.name}`, type: 'dir' }, toolbox, 'components', noConfirm, run);
+        await copyFile({ name: `${folderName}/${file.name}`, type: 'dir' }, toolbox, noConfirm, run);
       }
     } else {
-      await copyFile({ name: `${component}.vue`, type: 'file' }, toolbox, 'components', noConfirm, run);
+      await copyFile({ name: `${component}.vue`, type: 'file' }, toolbox, noConfirm, run);
     }
   }
 }

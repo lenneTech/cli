@@ -2351,10 +2351,16 @@ write, anchor marker and end to whole lines, and test against the real template 
 only against output the CLI wrote itself. A cut that ends at a NAMED next section is wrong the
 day the template inserts another one: end at the next heading of the same level.
 
-### `lt components add` / `lt blocks add` copy from a base repo that is live on every push <!-- Added: 2026-12-16 -->
+### `lt components add` copies from a base repo that is live on every push <!-- Added: 2026-12-16 -->
 Source is lenneTech/nuxt-base-components, `main`, unpinned (a base repo since 2026-12-13; its
 `config.json` names each entry's npm packages, composables and components). Everything is in
-`src/lib/nuxt-base-components.ts#addFromLibrary`; both commands only add `failRun`. Four defects
+`src/lib/nuxt-base-components.ts#addFromLibrary`; the command only adds `failRun`.
+**`lt blocks add` copies nothing since 1.63.0.** The auth blocks left nuxt-base-components
+(2026-12, agreed between the base-repo sessions); their pages ship with nuxt-base-starter
+(`app/pages/auth/`, built on `useLtAuth`). `lt blocks` and `lt blocks add` stay as hidden commands
+that print where the pages went and exit 1 (`src/lib/removed-blocks.ts`), because a removed
+command falls through to gluegun's main menu and exits 0: a script or agent calling it would read
+success. Four defects
 the first run over all 26 entries found (template export, 2026-12-13), each pinned in
 `__tests__/nuxt-base-components.test.ts`:
 - **A package spec has a scope and a version** (`@tanstack/vue-table@8`). `split('@')[0]` gave `''`,
