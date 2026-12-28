@@ -2351,45 +2351,30 @@ write, anchor marker and end to whole lines, and test against the real template 
 only against output the CLI wrote itself. A cut that ends at a NAMED next section is wrong the
 day the template inserts another one: end at the next heading of the same level.
 
-### `lt components add` copies from a base repo that is live on every push <!-- Added: 2026-12-16 -->
-Source is lenneTech/nuxt-base-components, `main`, unpinned (a base repo since 2026-12-13; its
-`config.json` names each entry's npm packages, composables and components). Everything is in
-`src/lib/nuxt-base-components.ts#addFromLibrary`; the command only adds `failRun`.
-**`lt blocks add` copies nothing since 1.63.0.** The auth blocks left nuxt-base-components
-(2026-12, agreed between the base-repo sessions); their pages ship with nuxt-base-starter
-(`app/pages/auth/`, built on `useLtAuth`). `lt blocks` and `lt blocks add` stay as hidden commands
-that print where the pages went and exit 1 (`src/lib/removed-blocks.ts`), because a removed
-command falls through to gluegun's main menu and exits 0: a script or agent calling it would read
-success. Four defects
-the first run over all 26 entries found (template export, 2026-12-13), each pinned in
-`__tests__/nuxt-base-components.test.ts`:
-- **A package spec has a scope and a version** (`@tanstack/vue-table@8`). `split('@')[0]` gave `''`,
-  so the package never counted as installed and `pnpm add` ran on every call. `packageNameOf`
-  reads it; a package the project already declares is kept, never re-added at the library's
-  version (`versionMismatch` warns). `config.json` is downloaded from GitHub on every run, so
-  `pnpm add` runs through `spawnArgs` and `isValidPackageSpec` refuses anything else first.
-  Installs pin exactly. pnpm 11 saves a range (`pkg@8`) as `^8.x` even with `--save-exact`
-  (measured, pnpm 11.29.1), so under pnpm the spec is first resolved with `pnpm view`
-  (`resolveExactVersion`).
-- **Every failure exited 0**, a name the library does not have included (nothing printed at all).
-  `addFromLibrary` returns false, the command calls `failRun`.
-- **The listing goes through the GitHub API**: 60 requests per hour and address without a token,
-  about 32 for all entries. `GITHUB_TOKEN` / `GH_TOKEN` is sent to `api.github.com` only, and
-  `describeGithubError` names a rate limit and a rejected token without echoing the request.
-- **The copied files' imports go into `vite.optimizeDeps.include`** (`addOptimizeDepsEntries`):
-  nuxt-base-starter's `tests/unit/optimize-deps-contract.test.ts` requires every client import there,
-  as the exact specifier, unless a Nuxt module keeps it out (`FRAMEWORK_MANAGED_IMPORTS`, compared
-  with that test's `MODULE_MANAGED` by a cross-repo test), and every entry must resolve, so only a
-  package the project declares is added. Type-only imports do not count
-  (`importedSpecifiers(…, { runtimeOnly: true })`). The array is edited as text at its last
-  element and the file is then formatted with the project's own oxfmt / prettier.
-  **The specifier comes from a downloaded file and lands in a file Nuxt executes** on every
-  `nuxt prepare` (the starters' `postinstall`), `dev` and `build`, CI included, whether the
-  component is used or not. `import('valibot/x\u0027,(code),\u0027y')` decodes to a quote, and the
-  first version wrote `'valibot/x',(code),'y'` into the array (shown in the 1.62.1 review). So
-  `isBarePackageImport` accepts only a plain specifier (`PLAIN_PACKAGE_IMPORT`: no quote,
-  backslash or whitespace) and `insertIncludeEntries` escapes every entry for the array's quote
-  style. Keep both: either alone is one edit away from the hole.
+### `lt components` and `lt blocks` are notices that exit 1 <!-- Added: 2026-12-16, rewritten: 2026-12-28 -->
+Both copied files from lenneTech/nuxt-base-components (`main`, unpinned). Nothing is copied any more:
+- **`lt blocks add` since 1.63.0.** The auth blocks left nuxt-base-components (2026-12, agreed
+  between the base-repo sessions); their pages ship with nuxt-base-starter (`app/pages/auth/`,
+  built on `useLtAuth`). Notice: `src/lib/removed-blocks.ts`.
+- **`lt components add` since 1.64.0.** The library was retired and its repository archived; UI
+  building blocks come from Nuxt UI, which nuxt-base-starter ships, and shared components are
+  built anew in nuxt-extensions. Notice: `src/lib/removed-components.ts`. It links Nuxt UI and the
+  archived repository, whose README says where things went, so the CLI needs no release when
+  that changes.
+
+All four commands (`lt blocks`, `lt blocks add`, `lt components`, `lt components add`) stay as
+hidden commands that print the notice and exit 1, because a removed command falls through to
+gluegun's main menu and exits 0: a script or agent calling it would read success. Both config keys
+(`commands.blocks.add`, `commands.components.add`) are gone; `lt config validate` warns about them.
+Two lessons from the library outlive it (1.62.1):
+- **A package spec has a scope and a version** (`@tanstack/vue-table@8`): never read its name with
+  `split('@')[0]`, which gives `''` for every scoped spec. And pnpm 11 saves a range (`pkg@8`) as
+  `^8.x` even with `--save-exact` (measured, pnpm 11.29.1): resolve the exact version first.
+- **A value downloaded from a repository that lands in a file a framework executes** (there:
+  imports written into `vite.optimizeDeps.include` of `nuxt.config.ts`, which runs on every
+  `nuxt prepare`, `dev` and `build`) needs both a plain-shape allowlist and escaping for its
+  target. `import('valibot/x\u0027,(code),\u0027y')` decodes to a quote, and the first version wrote
+  `'valibot/x',(code),'y'` into the array. Either guard alone is one edit away from the hole.
 
 ### Running lt CLI Commands (AI Agent Usage)
 When executing `lt` commands, prefer explicit parameters over interactive prompts where possible. The CLI will show a hint in non-interactive mode, but you can avoid it by providing the required flags:

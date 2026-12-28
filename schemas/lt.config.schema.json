@@ -65,24 +65,6 @@
       "type": "object",
       "description": "Command-specific configuration",
       "properties": {
-        "components": {
-          "type": "object",
-          "description": "Components-related configuration",
-          "properties": {
-            "add": {
-              "type": "object",
-              "description": "Configuration for 'lt components add' command",
-              "properties": {
-                "noConfirm": {
-                  "type": "boolean",
-                  "description": "Skip confirmation prompts when adding components"
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
         "config": {
           "type": "object",
           "description": "Config command configuration",

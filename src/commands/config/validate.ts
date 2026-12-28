@@ -4,15 +4,23 @@ import { ExtendedGluegunCommand } from '../../interfaces/extended-gluegun-comman
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
 import { loadYaml } from '../../lib/yaml';
 
+/** Keys of one config level, each with what it expects. */
+interface KnownKeyMap {
+  [key: string]: KnownKeySpec;
+}
+
+/**
+ * What a key expects: a type name (`'string'`, `'boolean'`, `'number'`, `'array'`; `'a|b'` is a
+ * union), a list of allowed values, a nested level, or `true` for `_additionalProperties`.
+ */
+type KnownKeySpec = boolean | KnownKeyMap | string | string[];
+
 /**
  * Known configuration keys based on LtConfig interface
  * Used for validation against unknown keys
  */
-const KNOWN_KEYS: Record<string, Record<string, any>> = {
+const KNOWN_KEYS: KnownKeyMap = {
   commands: {
-    components: {
-      add: { noConfirm: 'boolean' },
-    },
     config: {
       init: { noConfirm: 'boolean' },
     },
@@ -153,16 +161,15 @@ interface ValidationResult {
 /**
  * Validate a config object against known keys
  */
-function validateConfig(config: any, knownKeys: Record<string, any>, path = ''): ValidationResult {
+function validateConfig(config: unknown, knownKeys: KnownKeyMap, path = ''): ValidationResult {
   const result: ValidationResult = { errors: [], warnings: [] };
 
   if (typeof config !== 'object' || config === null) {
     return result;
   }
 
-  for (const key of Object.keys(config)) {
+  for (const [key, value] of Object.entries(config as Record<string, unknown>)) {
     const currentPath = path ? `${path}.${key}` : key;
-    const value = config[key];
     const expectedType = knownKeys[key];
 
     // Skip $schema key (used for IDE support)
@@ -207,7 +214,7 @@ function validateConfig(config: any, knownKeys: Record<string, any>, path = ''):
       }
     } else if (Array.isArray(expectedType)) {
       // Enum check
-      if (!expectedType.includes(value)) {
+      if (!expectedType.some((allowed) => allowed === value)) {
         result.errors.push(`${currentPath}: expected one of [${expectedType.join(', ')}], got "${value}"`);
       }
     } else if (typeof expectedType === 'object') {
@@ -271,7 +278,7 @@ const ValidateCommand: ExtendedGluegunCommand = {
     const configPath = join(cwd, configFile);
 
     // Try to parse the config
-    let parsedConfig: any;
+    let parsedConfig: unknown;
     try {
       const content = filesystem.read(configPath);
       if (!content || content.trim() === '') {

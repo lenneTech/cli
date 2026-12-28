@@ -2352,40 +2352,9 @@ cr       # Resume a previous session
 
 ## Components
 
-`lt components add` copies files from the lenne.Tech component library, [lenneTech/nuxt-base-components](https://github.com/lenneTech/nuxt-base-components), into a Nuxt project. It reads its `main` branch, unpinned, so every push there reaches the next run. Run it in the root of the Nuxt app (the directory with `nuxt.config.ts` and `package.json`).
+### `lt components add` (removed)
 
-What a run does:
-- Copies the entry, plus everything its `config.json` names: further components and composables.
-- Installs the npm packages `config.json` names with `--save-exact` and the project's package manager (lockfile, else `defaults.packageManager`). A package the project already declares is kept as it is, never re-added at the library's version. When that version lies outside the range the library pins (`@tanstack/vue-table@8`), the run warns.
-- Adds what the copied files import to `vite.optimizeDeps.include` in `nuxt.config.ts`, so the dev server pre-bundles it instead of reloading the page on first use. The run then formats that file with the project's formatter (oxfmt, else prettier). Packages a Nuxt module keeps out of pre-bundling (`vue`, `@nuxt/ui`, `@vueuse/core`, …) are left out. A package the project does not declare is named instead of added.
-
-Where the files go:
-| Library folder | Project folder | Example |
-|---|---|---|
-| `components/` | `components/` or `*/components` (`app/components`) | `Form/FormInput.vue` → `app/components/Form/FormInput.vue` |
-| `composables/` | `composables/` or `*/composables` (`app/composables`) | `use-modal.ts` → `app/composables/use-modal.ts` |
-
-An existing file is never overwritten.
-
-**Exit code:** 1 when the run fails: the listing or a file cannot be loaded, an install fails, or the name is no entry of the library (the message lists the available ones). Declining a prompt is no failure.
-
-**GitHub API limit:** the file listing uses the GitHub API, which allows 60 requests per hour and address without a token. Adding every entry takes about 32. Set `GITHUB_TOKEN` or `GH_TOKEN` (for example `GITHUB_TOKEN=$(gh auth token)`) to raise the limit to 5000. The token goes to `api.github.com` only.
-
-### `lt components add`
-
-Adds a component, or a folder of components (`Form`, `Table`, …), to your project from the component library.
-
-**Usage:**
-```bash
-lt components add [component-name] [options]
-```
-
-**Options:**
-| Option | Description |
-|--------|-------------|
-| `--noConfirm` | Skip confirmation prompts (auto-install dependencies) |
-
-**Configuration:** `commands.components.add.noConfirm`, `defaults.noConfirm`
+The lenne.Tech component library it copied from, [lenneTech/nuxt-base-components](https://github.com/lenneTech/nuxt-base-components), is retired and its repository archived. UI building blocks come from [Nuxt UI](https://ui.nuxt.com/docs/components), which nuxt-base-starter ships, so a project created with `lt fullstack init` or `lt frontend nuxt` has them already. Components copied earlier stay in the project, and the old files remain readable in the archived repository. `lt components` and `lt components add` only say so and exit 1, so a script that still calls them fails instead of reading the run as success. The config key `commands.components.add` is gone; `lt config validate` reports it as an unknown key.
 
 ### `lt blocks add` (removed)
 

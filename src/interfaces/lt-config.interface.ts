@@ -24,21 +24,6 @@ export interface LtConfig {
    */
   commands?: {
     /**
-     * Components-related configuration
-     */
-    components?: {
-      /**
-       * Configuration for 'lt components add' command
-       */
-      add?: {
-        /**
-         * Skip confirmation prompts when adding components
-         */
-        noConfirm?: boolean;
-      };
-    };
-
-    /**
      * Config command configuration
      */
     config?: {
@@ -838,7 +823,7 @@ export interface LtConfig {
 
     /**
      * Skip confirmation prompts globally
-     * Used by: components/add, config/init, git/get, git/squash, git/create, git/clear, git/force-pull, git/rebase, git/rename, git/reset, git/undo, npm/reinit
+     * Used by: config/init, git/get, git/squash, git/create, git/clear, git/force-pull, git/rebase, git/rename, git/reset, git/undo, npm/reinit
      */
     noConfirm?: boolean;
 

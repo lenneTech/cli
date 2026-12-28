@@ -1,36 +1,19 @@
 import { GluegunCommand } from 'gluegun';
 
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
-import { failRun } from '../../lib/fail-run';
-import { addFromLibrary } from '../../lib/nuxt-base-components';
+import { reportRemovedComponents } from '../../lib/removed-components';
 
+/**
+ * Removed: lenneTech/nuxt-base-components was retired (see `src/lib/removed-components.ts`).
+ * Kept as a notice that exits 1, so a script calling it does not read the run as success. Hidden,
+ * so shell completion no longer offers it. The exit code comes from `failRun` alone, without
+ * `process.exit()`, as on every failure path (ADR-023).
+ */
 const AddComponentCommand: GluegunCommand = {
-  description: 'Add Nuxt component',
+  description: 'Show where components went',
+  hidden: true,
   name: 'add',
-  run: async (toolbox: ExtendedGluegunToolbox) => {
-    const { config, parameters } = toolbox;
-
-    // Load configuration
-    const ltConfig = config.loadConfig();
-
-    // Determine noConfirm with priority: CLI > config > global > default (false)
-    const noConfirm = config.getNoConfirm({
-      cliValue: parameters.options.noConfirm,
-      commandConfig: ltConfig?.commands?.components?.add,
-      config: ltConfig,
-    });
-
-    const componentName = parameters.first;
-    // A failed download, a rate limit, a failed install or an unknown name exits 1.
-    if (!(await addFromLibrary(toolbox, componentName, noConfirm))) {
-      failRun(toolbox);
-    }
-
-    if (!parameters.options.fromGluegunMenu) {
-      process.exit();
-    }
-    return `added component ${componentName || 'selected'}`;
-  },
+  run: async (toolbox: ExtendedGluegunToolbox) => reportRemovedComponents(toolbox),
 };
 
 export default AddComponentCommand;

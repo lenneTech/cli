@@ -79,7 +79,6 @@ interface LtConfig {
   defaults?: DefaultsConfig;   // Global defaults for multiple commands
   commands?: {
     cli?: CliConfig;
-    components?: ComponentsConfig;
     config?: ConfigConfig;
     deployment?: DeploymentConfig;
     fullstack?: FullstackConfig;
@@ -102,7 +101,7 @@ The `defaults` section contains settings that apply across multiple commands. Th
 | `defaults.baseBranch` | `string` | - | git/create, git/squash, git/rebase |
 | `defaults.controller` | `'Rest'` \| `'GraphQL'` \| `'Both'` \| `'auto'` | `'Both'` | server/module, server/create |
 | `defaults.domain` | `string` | - | deployment/create (use `{name}` as placeholder) |
-| `defaults.noConfirm` | `boolean` | `false` | components/add, config/init, git/*, server/create, server/module, npm/reinit, fullstack/init, deployment/create, frontend/angular |
+| `defaults.noConfirm` | `boolean` | `false` | config/init, git/*, server/create, server/module, npm/reinit, fullstack/init, deployment/create, frontend/angular |
 | `defaults.packageManager` | `'npm'` \| `'pnpm'` \| `'yarn'` | `'npm'` | Fallback when no lockfile is found. Auto-detection from lockfiles takes precedence. Used by: all commands that run package manager operations |
 | `defaults.skipInstall` | `boolean` | `false` | git/update |
 | `defaults.skipLint` | `boolean` | `false` | server/module, server/object, server/addProp |
@@ -174,36 +173,6 @@ Global defaults provide a convenient way to set organization-wide preferences. C
 ---
 
 ## Commands Reference
-
-### Components Commands
-
-#### `lt components add`
-
-Adds components from the lenne.Tech component library (lenneTech/nuxt-base-components), see `docs/commands.md`.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `commands.components.add.noConfirm` | `boolean` | `false` | Skip confirmation prompts (auto-install dependencies) |
-
-**Example:**
-```json
-{
-  "commands": {
-    "components": {
-      "add": {
-        "noConfirm": true
-      }
-    }
-  }
-}
-```
-
-**CLI Override:**
-```bash
-lt components add MyComponent --noConfirm
-```
-
----
 
 ### Config Commands
 
