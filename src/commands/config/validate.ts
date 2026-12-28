@@ -2,6 +2,7 @@ import { join } from 'path';
 
 import { ExtendedGluegunCommand } from '../../interfaces/extended-gluegun-command';
 import { ExtendedGluegunToolbox } from '../../interfaces/extended-gluegun-toolbox';
+import { failRun } from '../../lib/fail-run';
 import { loadYaml } from '../../lib/yaml';
 
 /** Keys of one config level, each with what it expects. */
@@ -233,7 +234,11 @@ function validateConfig(config: unknown, knownKeys: KnownKeyMap, path = ''): Val
 }
 
 /**
- * Validate lt.config file
+ * Validate lt.config file.
+ *
+ * Exit code 1 on any error (parse error, empty or missing file, a wrong type or value), so
+ * `lt config validate && …` stops there (ADR-023); warnings alone exit 0. Until 1.64.0 every
+ * path exited 0.
  */
 const ValidateCommand: ExtendedGluegunCommand = {
   alias: ['v'],
@@ -264,6 +269,7 @@ const ValidateCommand: ExtendedGluegunCommand = {
       error('No lt.config file found in current directory.');
       info('');
       info('Run "lt config init" to create a configuration file.');
+      failRun(toolbox);
       return 'config validate: no file';
     }
 
@@ -283,6 +289,7 @@ const ValidateCommand: ExtendedGluegunCommand = {
       const content = filesystem.read(configPath);
       if (!content || content.trim() === '') {
         error(`${configFile}: File is empty`);
+        failRun(toolbox);
         return 'config validate: empty file';
       }
 
@@ -301,6 +308,7 @@ const ValidateCommand: ExtendedGluegunCommand = {
     } catch (e) {
       error(`${configFile}: Parse error`);
       error(`  ${e.message}`);
+      failRun(toolbox);
       return 'config validate: parse error';
     }
 
@@ -347,11 +355,17 @@ const ValidateCommand: ExtendedGluegunCommand = {
       info('  # yaml-language-server: $schema=./node_modules/@lenne.tech/cli/schemas/lt.config.schema.json');
     }
 
+    if (validation.errors.length > 0) {
+      // Errors fail the run (ADR-023); warnings alone, such as an unknown key, do not.
+      failRun(toolbox);
+      return 'config validate: invalid';
+    }
+
     if (!toolbox.parameters.options.fromGluegunMenu) {
       process.exit();
     }
 
-    return validation.errors.length === 0 ? 'config validate: valid' : 'config validate: invalid';
+    return 'config validate: valid';
   },
 };
 

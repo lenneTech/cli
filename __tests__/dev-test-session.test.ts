@@ -31,10 +31,12 @@ import { pickPackageManager } from '../src/lib/dev-package-manager';
 import type { ProcessOrigin } from '../src/lib/dev-process';
 import { DevProjectLayout } from '../src/lib/dev-project';
 import { loadRegistry, saveRegistry, saveSession, TEST_SESSION_FILE } from '../src/lib/dev-state';
+import { outcomeReporterPath, PLAYWRIGHT_EXTRA_REPORTER_ENV, TEST_OUTCOME_DIR_ENV } from '../src/lib/dev-test-outcome';
 import {
   bringUpTestSession,
   buildShardPlaywrightInvocation,
   buildTestAppEnv,
+  buildShardRunnerEnv,
   buildTestRunnerEnv,
   chromiumExecutables,
   ensurePlaywrightBrowsers,
@@ -1144,6 +1146,44 @@ describe('ensurePlaywrightBrowsers warns before the suite (the 1.58.1 hint never
   });
 });
 
+describe('buildShardRunnerEnv — the Playwright runner of one lt dev test --shard', () => {
+  const base = {
+    apiLogPath: '/p/.lt-dev/api.test.2.log',
+    appEnv: { BASE_URL: 'https://api.shop-test-2.localhost', PATH: '/usr/bin' },
+    dbName: 'shop-test-2',
+    outcomeDir: '/tmp/o2',
+    reporterEnv: { PLAYWRIGHT_HTML_OPEN: 'never', PLAYWRIGHT_HTML_OUTPUT_DIR: '/p/.lt-dev/shard.2.playwright-report' },
+    total: 3,
+  };
+
+  test("loads lt's outcome reporter, so a shard that skipped every test cannot read as passed", () => {
+    // Inline in runShardedTestSession, dropping this spread left every suite green (1.64.1 review).
+    expect(buildShardRunnerEnv(base)).toMatchObject({
+      [PLAYWRIGHT_EXTRA_REPORTER_ENV]: outcomeReporterPath(),
+      [TEST_OUTCOME_DIR_ENV]: '/tmp/o2',
+    });
+  });
+
+  test("keeps the shard's stack, database, API log and HTML report isolation", () => {
+    expect(buildShardRunnerEnv(base)).toMatchObject({
+      BASE_URL: 'https://api.shop-test-2.localhost',
+      LT_DEV_TEST_SHARDS: '3',
+      MONGO_URI: 'mongodb://127.0.0.1/shop-test-2',
+      NEST_SERVER_LOG: '/p/.lt-dev/api.test.2.log',
+      PATH: '/usr/bin',
+      PLAYWRIGHT_HTML_OPEN: 'never',
+      PLAYWRIGHT_HTML_OUTPUT_DIR: '/p/.lt-dev/shard.2.playwright-report',
+    });
+    expect(buildShardRunnerEnv({ ...base, apiLogPath: undefined })).not.toHaveProperty('NEST_SERVER_LOG');
+  });
+
+  test('a reporter the shell already sets is kept', () => {
+    const env = buildShardRunnerEnv({ ...base, appEnv: { [PLAYWRIGHT_EXTRA_REPORTER_ENV]: '/my/reporter.js' } });
+    expect(env[PLAYWRIGHT_EXTRA_REPORTER_ENV]).toBe('/my/reporter.js');
+    expect(env).not.toHaveProperty(TEST_OUTCOME_DIR_ENV);
+  });
+});
+
 describe('buildTestRunnerEnv — the Playwright runner of an unsharded lt dev test', () => {
   test("carries the test build dirs, so a spec that starts the built server finds this run's build", () => {
     // ng-base-starter's ssr-internal-api-url.spec.ts starts `${NG_OUTPUT_DIR:-.output}/server/index.mjs`
@@ -1184,5 +1224,26 @@ describe('buildTestRunnerEnv — the Playwright runner of an unsharded lt dev te
     expect(buildTestRunnerEnv({ baseEnv: {}, bridgeEnv: {}, dbName: 'shop-test' })).not.toHaveProperty(
       'NEST_SERVER_LOG',
     );
+  });
+  test("with an outcome dir, Playwright also loads lt's outcome reporter (counts for a run that skipped everything)", () => {
+    const env = buildTestRunnerEnv({ baseEnv: {}, bridgeEnv: {}, dbName: 'shop-test', outcomeDir: '/tmp/o' });
+    expect(env).toMatchObject({
+      [PLAYWRIGHT_EXTRA_REPORTER_ENV]: outcomeReporterPath(),
+      [TEST_OUTCOME_DIR_ENV]: '/tmp/o',
+    });
+    expect(buildTestRunnerEnv({ baseEnv: {}, bridgeEnv: {}, dbName: 'shop-test' })).not.toHaveProperty(
+      PLAYWRIGHT_EXTRA_REPORTER_ENV,
+    );
+  });
+
+  test('a reporter the shell or the bridge already sets is kept', () => {
+    const env = buildTestRunnerEnv({
+      baseEnv: { [PLAYWRIGHT_EXTRA_REPORTER_ENV]: '/my/reporter.js' },
+      bridgeEnv: {},
+      dbName: 'shop-test',
+      outcomeDir: '/tmp/o',
+    });
+    expect(env[PLAYWRIGHT_EXTRA_REPORTER_ENV]).toBe('/my/reporter.js');
+    expect(env).not.toHaveProperty(TEST_OUTCOME_DIR_ENV);
   });
 });

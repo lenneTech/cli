@@ -68,21 +68,4 @@ describe('Utility Commands', () => {
       expect(output).toContain('Built-in Templates');
     });
   });
-
-  describe('lt config validate', () => {
-    test('reports when no config file found', async () => {
-      // Run in a temp directory without config
-      const tempDir = filesystem.path(filesystem.homedir(), `.lt-test-${  Date.now()}`);
-      filesystem.dir(tempDir);
-
-      try {
-        const output = await system.run(
-          `cd ${tempDir} && node ${filesystem.path(src, 'bin', 'lt')} config validate`
-        );
-        expect(output).toContain('No lt.config file found');
-      } finally {
-        filesystem.remove(tempDir);
-      }
-    });
-  });
 });

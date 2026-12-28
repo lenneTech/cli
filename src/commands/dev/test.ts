@@ -9,6 +9,14 @@ import { pickPackageManager } from '../../lib/dev-package-manager';
 import { runChildInherit } from '../../lib/dev-process';
 import { appNeedsPortPatch, resolveLayout } from '../../lib/dev-project';
 import {
+  createOutcomeDir,
+  judgeTestRun,
+  readTestOutcome,
+  removeOutcomeDir,
+  type TestOutcome,
+  type TestRunVerdict,
+} from '../../lib/dev-test-outcome';
+import {
   autoShardCount,
   bringUpTestSession,
   buildTestRunnerEnv,
@@ -44,6 +52,9 @@ import { resolveDevIdentity } from '../../lib/dev-ticket';
  *   lt dev test --shard N        # shard across N isolated stacks (parallel)
  *   lt dev test --shard auto     # size N from this machine's CPU + RAM
  *   lt dev test -- <args>        # forward args to Playwright
+ *
+ * A run in which no test passed fails, also when Playwright exits 0 because every test
+ * was skipped (`judgeTestRun`, `src/lib/dev-test-outcome.ts`).
  */
 const TestCommand: GluegunCommand = {
   alias: ['t'],
@@ -176,17 +187,20 @@ const TestCommand: GluegunCommand = {
       process.on('SIGTERM', onShardSignal);
 
       let shardExit: null | number = 1;
+      let shardOutcome: TestOutcome | undefined;
       try {
         info('');
         info(colors.bold(`Running isolated Playwright E2E for "${identity.slug}" sharded across ${shardTotal} stacks`));
         const shardPm = pickPackageManager(layout.appDir);
-        shardExit = await runShardedTestSession(layout, identity, log, {
+        const sharded = await runShardedTestSession(layout, identity, log, {
           devDbName,
           forwarded,
           pm: shardPm,
           total: shardTotal,
           worktree,
         });
+        shardExit = sharded.exitCode;
+        shardOutcome = sharded.outcome;
       } catch (e) {
         error(`Failed to run sharded E2E: ${(e as Error).message}`);
         shardExit = 1;
@@ -201,10 +215,10 @@ const TestCommand: GluegunCommand = {
         }
       }
 
-      if (shardExit === 0) success('Tests passed (all shards).');
-      else error(`Tests failed (exit ${shardExit}).`);
-      if (!parameters.options.fromGluegunMenu) process.exit(shardExit ?? 1);
-      return `dev test: sharded exit=${shardExit}`;
+      const shardVerdict = judgeTestRun(shardExit, shardOutcome, forwarded);
+      reportVerdict(shardVerdict, { colors, error, info, success }, ' (all shards)');
+      if (!parameters.options.fromGluegunMenu) process.exit(shardVerdict.exitCode);
+      return `dev test: sharded exit=${shardVerdict.exitCode}`;
     }
 
     let tornDown = false;
@@ -223,6 +237,8 @@ const TestCommand: GluegunCommand = {
     process.on('SIGTERM', onSignal);
 
     let exitCode: null | number = 1;
+    let outcome: TestOutcome | undefined;
+    const outcomeDir = createOutcomeDir();
     try {
       const ctx = await bringUpTestSession(layout, identity, log, { devDbName, worktree });
 
@@ -231,6 +247,7 @@ const TestCommand: GluegunCommand = {
         baseEnv: process.env,
         bridgeEnv: readBridgeEnv(layout.root),
         dbName: ctx.dbName,
+        outcomeDir,
       });
       if (debug) {
         env.PWDEBUG = '1';
@@ -250,10 +267,12 @@ const TestCommand: GluegunCommand = {
         cwd: layout.appDir,
         env,
       });
+      outcome = readTestOutcome(outcomeDir);
     } catch (e) {
       error(`Failed to run isolated E2E: ${(e as Error).message}`);
       exitCode = 1;
     } finally {
+      removeOutcomeDir(outcomeDir);
       process.off('SIGINT', onSignal);
       process.off('SIGTERM', onSignal);
       if (keep) {
@@ -264,10 +283,10 @@ const TestCommand: GluegunCommand = {
       }
     }
 
-    if (exitCode === 0) success('Tests passed.');
-    else error(`Tests failed (exit ${exitCode}).`);
-    if (!parameters.options.fromGluegunMenu) process.exit(exitCode ?? 1);
-    return `dev test: exit=${exitCode}`;
+    const verdict = judgeTestRun(exitCode, outcome, forwarded);
+    reportVerdict(verdict, { colors, error, info, success });
+    if (!parameters.options.fromGluegunMenu) process.exit(verdict.exitCode);
+    return `dev test: exit=${verdict.exitCode}`;
   },
 };
 
@@ -284,6 +303,18 @@ function readBridgeEnv(root: string): NodeJS.ProcessEnv {
     if (m) out[m[1]] = m[2];
   }
   return out;
+}
+
+/** Print a run's verdict: the result line, then the dim hint when there is one. */
+function reportVerdict(
+  verdict: TestRunVerdict,
+  print: Pick<ExtendedGluegunToolbox['print'], 'colors' | 'error' | 'info' | 'success'>,
+  scope = '',
+): void {
+  const message = scope ? verdict.message.replace(/^Tests passed/, `Tests passed${scope}`) : verdict.message;
+  if (verdict.ok) print.success(message);
+  else print.error(message);
+  if (verdict.hint) print.info(print.colors.dim(verdict.hint));
 }
 
 module.exports = TestCommand;

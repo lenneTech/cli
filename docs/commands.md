@@ -791,6 +791,7 @@ lt dev test -- --ui spec.ts      # everything after `--` is forwarded to playwri
 4. Waits for both to answer and aborts if either never does, so the suite never runs against a dead stack.
 5. Runs `test:e2e [forwarded args]` in the App with the `.lt-dev/.env.test` bridge loaded and the test build dirs set (`NG_OUTPUT_DIR` / `NITRO_OUTPUT_DIR` = `.output-test`, `NUXT_BUILD_DIR` = `.nuxt-test`), so a spec that starts the built server itself finds this run's build. Before that it installs the Chromium build the App's Playwright needs (`playwright install chromium`). On Linux the browser also needs system libraries no download brings (Ubuntu Server, WSL). `lt dev test` runs `ldd` on the installed Chromium binaries, because Playwright's own check misses the Chrome for Testing folders, and when a library is missing it says which and names the one command that installs them: `sudo env "PATH=$PATH" pnpm exec playwright install-deps chromium`.
 6. Tears the stack down (processes, Caddy block, env bridge, session file) unless `--keep` is set. A component whose recorded process already exited is stopped through its process group, so a server its `pnpm` wrapper left behind does not keep the port; a group that no longer runs inside the project is left alone, as in `lt dev down`, and so is a recorded process whose start time differs from the recorded one.
+7. Reports the result. A run fails when the runner exits non-zero, and also when no test passed: Playwright exits 0 when every test was skipped (a spec that expects ports 3000/3001 skips itself here, because the test stack runs on the URLs in `.lt-dev/.env.test`). The counts come from a small reporter the CLI adds next to the project's own through Playwright's `PW_TEST_REPORTER` variable, so the project's reporters, a no-skips gate included, keep running; a CLI `--reporter` would replace them. The result line names the counts (`Tests passed: 47 passed, 2 skipped.`). `--list` and an empty selection that Playwright accepts (`--pass-with-no-tests`, `--only-changed` with nothing changed, `--test-list`) stay green. When no counts arrive (Playwright before 1.40, a `PW_TEST_REPORTER` your shell already sets, a `test:e2e` script that is not Playwright), the exit code decides alone, and the run says so. With `--shard` the counts of all shards are added up.
 
 The test DB outlives the run: the CLI never drops it. That is why step 2 migrates it: without the migration the DB drifts behind every environment that does migrate. A project whose Playwright global-setup resets the DB gets it passed as `MONGO_URI`.
 
@@ -1789,6 +1790,8 @@ lt config validate
 ```
 
 Reports syntax errors, type mismatches, and unknown keys.
+
+**Exit code:** 1 when it finds an error (a parse error, an empty file, no config file in the current directory, a value of the wrong type or outside its allowed values), so `lt config validate && …` stops there. Warnings alone, such as an unknown key or more than one config file, exit 0: the config still works.
 
 ---
 

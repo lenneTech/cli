@@ -65,6 +65,15 @@ import {
 } from './dev-process';
 import { deriveDbName, deriveTestDbName, DevProjectLayout } from './dev-project';
 import { describeSqlFailure, ensureSqlDatabase, planStackDatabases, sqlDriverLabel } from './dev-sql';
+import {
+  createOutcomeDir,
+  formatTestCounts,
+  mergeTestOutcomes,
+  outcomeReporterEnv,
+  readTestOutcome,
+  removeOutcomeDir,
+  type TestOutcome,
+} from './dev-test-outcome';
 import { mainCheckoutApiDir } from './dev-ticket';
 import { detectFrontendKind } from './frontend-kind';
 import { isWindows, spawnCmdSync } from './platform';
@@ -783,6 +792,39 @@ export function buildShardPlaywrightInvocation(
 }
 
 /**
+ * The env of ONE shard's Playwright runner under `lt dev test --shard`: the shard stack's app
+ * env, lt's outcome reporter (so the command can tell a passed shard from one that skipped every
+ * test, `dev-test-outcome.ts`), the shard count, this shard's database and API log, and the
+ * per-shard reporter overrides of {@link buildShardPlaywrightInvocation}.
+ *
+ * A pure helper so the outcome wiring is pinned by a test: the sharded orchestrator itself runs
+ * real stacks and has no unit test, and inline, dropping the reporter env left every suite green.
+ */
+export function buildShardRunnerEnv(opts: {
+  apiLogPath?: string;
+  appEnv: NodeJS.ProcessEnv;
+  dbName: string;
+  outcomeDir: string;
+  reporterEnv: NodeJS.ProcessEnv;
+  total: number;
+}): NodeJS.ProcessEnv {
+  const { apiLogPath, appEnv, dbName, outcomeDir, reporterEnv, total } = opts;
+  return {
+    ...appEnv,
+    ...outcomeReporterEnv(appEnv, outcomeDir),
+    // Signals the project's playwright.config that the suite runs under concurrent sharded
+    // load, so it can relax navigation / test timeouts without loosening them for serial runs.
+    LT_DEV_TEST_SHARDS: String(total),
+    MONGO_URI: `mongodb://127.0.0.1/${dbName}`,
+    // Point the auth E2E specs at THIS shard's API log so they find the
+    // email-verification token — the spec's upward-search only knows the
+    // unsharded `api.test.log`, never the per-shard `api.test.<i>.log`.
+    ...(apiLogPath ? { NEST_SERVER_LOG: apiLogPath } : {}),
+    ...reporterEnv,
+  };
+}
+
+/**
  * The env the test stack's APP process runs with: the isolated dev env plus its
  * own build and output dirs (Nuxt: `NUXT_BUILD_DIR` + `NITRO_OUTPUT_DIR`, Angular:
  * `NG_OUTPUT_DIR`).
@@ -818,22 +860,29 @@ export function buildTestAppEnv(appEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * checks that no page carries the internal API address, never ran under `lt dev test`.
  * Both starters' Playwright configs skip their `webServer` under `LT_DEV_ACTIVE`, so the
  * dirs change nothing else there.
+ *
+ * With `outcomeDir`, Playwright also loads lt's outcome reporter next to the project's
+ * reporters, so the command can tell a run that passed from one that skipped every test
+ * (`dev-test-outcome.ts`).
  */
 export function buildTestRunnerEnv(opts: {
   apiLogPath?: string;
   baseEnv: NodeJS.ProcessEnv;
   bridgeEnv: NodeJS.ProcessEnv;
   dbName: string;
+  outcomeDir?: string;
 }): NodeJS.ProcessEnv {
-  const { apiLogPath, baseEnv, bridgeEnv, dbName } = opts;
+  const { apiLogPath, baseEnv, bridgeEnv, dbName, outcomeDir } = opts;
+  const inherited = { ...baseEnv, ...bridgeEnv };
   return {
-    ...buildTestAppEnv({ ...baseEnv, ...bridgeEnv }),
+    ...buildTestAppEnv(inherited),
     // THIS db, for a project whose global-setup resets or cleans it (allow-listed).
     MONGO_URI: `mongodb://127.0.0.1/${dbName}`,
     // Point the auth E2E specs directly at the isolated test API log so they
     // read the email-verification token without relying on the spec's upward
     // filesystem search (the CI already documents `lt dev test` as doing this).
     ...(apiLogPath ? { NEST_SERVER_LOG: apiLogPath } : {}),
+    ...(outcomeDir ? outcomeReporterEnv(inherited, outcomeDir) : {}),
   };
 }
 
@@ -993,15 +1042,17 @@ export function resolveTestSession(
  * since the bundles are shard-agnostic (URLs come from runtime env). Stacks are
  * brought up sequentially (builds + Caddy reloads serialise cleanly), then the
  * N Playwright `--shard=i/N` processes run CONCURRENTLY, each against its own
- * stack, output captured to `.lt-dev/shard.<i>.test.log`. Returns 0 iff every
- * shard passed. Teardown is the caller's responsibility (so `--keep` works).
+ * stack, output captured to `.lt-dev/shard.<i>.test.log`. Returns exit code 0 iff
+ * every shard exited 0, plus the summed test counts when every shard reported them
+ * (`dev-test-outcome.ts`; the command decides from both). Teardown is the caller's
+ * responsibility (so `--keep` works).
  */
 export async function runShardedTestSession(
   layout: DevProjectLayout,
   baseIdentity: DevIdentity,
   log: TestSessionLogger,
   opts: { devDbName?: string; forwarded: string[]; pm: PackageManagerCommand; total: number; worktree?: boolean },
-): Promise<number> {
+): Promise<{ exitCode: number; outcome?: TestOutcome }> {
   ensurePlaywrightBrowsers(layout.appDir as string, opts.pm, log.info, log.warn);
   const total = Math.max(2, Math.floor(opts.total));
   const contexts: Array<{ ctx: TestSessionContext; index: number }> = [];
@@ -1041,19 +1092,22 @@ export async function runShardedTestSession(
         opts.forwarded,
         reportDir,
       );
-      const env: NodeJS.ProcessEnv = {
-        ...ctx.appEnv,
-        LT_DEV_TEST_SHARDS: String(total),
-        MONGO_URI: `mongodb://127.0.0.1/${ctx.dbName}`,
-        // Point the auth E2E specs at THIS shard's API log so they find the
-        // email-verification token — the spec's upward-search only knows the
-        // unsharded `api.test.log`, never the per-shard `api.test.<i>.log`.
-        ...(ctx.apiLogPath ? { NEST_SERVER_LOG: ctx.apiLogPath } : {}),
-        ...reporterEnv,
-      };
+      const outcomeDir = createOutcomeDir();
+      const env = buildShardRunnerEnv({
+        apiLogPath: ctx.apiLogPath,
+        appEnv: ctx.appEnv,
+        dbName: ctx.dbName,
+        outcomeDir,
+        reporterEnv,
+        total,
+      });
       const logFile = join(layout.root, '.lt-dev', `shard.${index}.test.log`);
-      const code = await runChildToFile(opts.pm.bin, args, { cwd: appDir, env, logFile });
-      return { code, index, logFile };
+      try {
+        const code = await runChildToFile(opts.pm.bin, args, { cwd: appDir, env, logFile });
+        return { code, index, logFile, outcome: readTestOutcome(outcomeDir) };
+      } finally {
+        removeOutcomeDir(outcomeDir);
+      }
     }),
   );
 
@@ -1063,9 +1117,10 @@ export async function runShardedTestSession(
   for (const r of results.sort((a, b) => a.index - b.index)) {
     const ok = r.code === 0;
     if (!ok) failed++;
-    log.info(`  shard ${r.index}/${total}: ${ok ? 'passed' : `FAILED (exit ${r.code})`}  (log: ${r.logFile})`);
+    const counts = r.outcome ? `, ${formatTestCounts(r.outcome)}` : '';
+    log.info(`  shard ${r.index}/${total}: ${ok ? 'exit 0' : `FAILED (exit ${r.code})`}${counts}  (log: ${r.logFile})`);
   }
-  return failed === 0 ? 0 : 1;
+  return { exitCode: failed === 0 ? 0 : 1, outcome: mergeTestOutcomes(results.map((r) => r.outcome)) };
 }
 
 /**

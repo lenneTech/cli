@@ -3,6 +3,7 @@ import { join } from 'path';
 import * as ts from 'typescript';
 
 const COMMAND = join(__dirname, '..', 'src', 'commands', 'dev', 'test.ts');
+const SESSION = join(__dirname, '..', 'src', 'lib', 'dev-test-session.ts');
 
 /**
  * `lt dev test` (unsharded) must start its Playwright runner with the env from
@@ -179,5 +180,200 @@ describe('lt dev test hands the unsharded runner the env of buildTestRunnerEnv',
       RUN_LINE,
     ]);
     expect(runnerEnvProblem(source)).toBeNull();
+  });
+});
+
+/**
+ * Why `source` (the command) could still report "Tests passed." for a run in which no test
+ * passed, `[]` when it cannot. Playwright exits 0 when every test is skipped; until 1.64.0 both
+ * App runners (unsharded and `--shard`) judged by that exit code alone. `judgeTestRun` and the
+ * outcome dir have their own tests (dev-test-outcome.test.ts); this guard checks that the
+ * command uses them, which those tests cannot see.
+ */
+function verdictProblems(source: string): string[] {
+  const file = ts.createSourceFile('test.ts', source, ts.ScriptTarget.Latest, true);
+  const problems: string[] = [];
+  let judgeCalls = 0;
+  let runnerEnvWithOutcome = false;
+  const judgedOutcomes: string[] = [];
+  const outcomeSources = new Set<string>();
+  const visit = (node: ts.Node): void => {
+    // `outcome = readTestOutcome(…)` / `shardOutcome = sharded.outcome`: where a judged outcome comes from.
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left) &&
+      isOutcomeSource(node.right)
+    ) {
+      outcomeSources.add(node.left.text);
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const name = node.expression.text;
+      if (name === 'judgeTestRun') {
+        judgeCalls++;
+        const second = node.arguments[1];
+        judgedOutcomes.push(second && ts.isIdentifier(second) ? second.text : (second?.getText() ?? '<none>'));
+      }
+      if (name === 'buildTestRunnerEnv') {
+        const options = node.arguments[0];
+        if (options && ts.isObjectLiteralExpression(options) && propertyValue(options, 'outcomeDir')) {
+          runnerEnvWithOutcome = true;
+        }
+      }
+      const first = node.arguments[0];
+      if (name === 'success' && first && ts.isStringLiteralLike(first) && /^Tests passed/.test(first.text)) {
+        problems.push(`success('${first.text}') reports a pass without judgeTestRun`);
+      }
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.getText() === 'process.exit' &&
+      node.arguments[0] &&
+      /^(exitCode|shardExit)\b/.test(node.arguments[0].getText())
+    ) {
+      problems.push(`process.exit(${node.arguments[0].getText()}) exits with the raw runner code`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  if (judgeCalls !== 2) problems.push(`expected judgeTestRun for both App runners, found ${judgeCalls} call(s)`);
+  if (!runnerEnvWithOutcome) problems.push('buildTestRunnerEnv(…) gets no outcomeDir, so no test counts arrive');
+  for (const name of judgedOutcomes) {
+    if (!outcomeSources.has(name)) {
+      problems.push(`judgeTestRun(…, ${name}): \`${name}\` is never assigned from readTestOutcome(…) or a runner's .outcome`);
+    }
+  }
+  return problems;
+}
+
+/** `readTestOutcome(…)` or `<runner result>.outcome`, the two places a judged outcome may come from. */
+function isOutcomeSource(node: ts.Expression): boolean {
+  const expr = unwrap(node);
+  if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) return expr.expression.text === 'readTestOutcome';
+  return ts.isPropertyAccessExpression(expr) && expr.name.text === 'outcome';
+}
+
+/**
+ * Why `runShardedTestSession` in `source` could hand the command a run without test counts, `[]` when
+ * it cannot: every shard's runner env comes from `buildShardRunnerEnv({ …, outcomeDir })` (whose content
+ * dev-test-session.test.ts pins), each shard reads `readTestOutcome(…)`, and the result carries
+ * `outcome: mergeTestOutcomes(…)`.
+ */
+function shardOutcomeProblems(source: string): string[] {
+  const file = ts.createSourceFile('dev-test-session.ts', source, ts.ScriptTarget.Latest, true);
+  let fn: ts.FunctionDeclaration | undefined;
+  const find = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === 'runShardedTestSession') fn = node;
+    ts.forEachChild(node, find);
+  };
+  find(file);
+  if (!fn) return ['runShardedTestSession not found'];
+
+  let envFromHelper = false;
+  let runnerEnvName: string | undefined;
+  let readsOutcome = false;
+  let returnsMerged = false;
+  const envInits = new Map<string, string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrap(node.initializer);
+      if (ts.isCallExpression(init) && ts.isIdentifier(init.expression)) envInits.set(node.name.text, init.expression.text);
+      if (
+        ts.isCallExpression(init) &&
+        ts.isIdentifier(init.expression) &&
+        init.expression.text === 'buildShardRunnerEnv' &&
+        init.arguments[0] &&
+        ts.isObjectLiteralExpression(init.arguments[0]) &&
+        propertyValue(init.arguments[0], 'outcomeDir')
+      ) {
+        envFromHelper = true;
+      }
+    }
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      if (node.expression.text === 'readTestOutcome') readsOutcome = true;
+      if (node.expression.text === 'runChildToFile') {
+        const options = node.arguments[2];
+        const env = options && ts.isObjectLiteralExpression(options) ? propertyValue(options, 'env') : undefined;
+        runnerEnvName = env && ts.isIdentifier(env) ? env.text : undefined;
+      }
+    }
+    if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === 'outcome') {
+      const init = unwrap(node.initializer);
+      if (ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === 'mergeTestOutcomes') {
+        returnsMerged = true;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(fn);
+
+  const problems: string[] = [];
+  if (!envFromHelper) problems.push('no buildShardRunnerEnv({ …, outcomeDir }) call, so the shards load no outcome reporter');
+  if (!runnerEnvName || envInits.get(runnerEnvName) !== 'buildShardRunnerEnv') {
+    problems.push('the shard runner env passed to runChildToFile does not come from buildShardRunnerEnv(…)');
+  }
+  if (!readsOutcome) problems.push('no readTestOutcome(…) call, so the shard counts are never read');
+  if (!returnsMerged) problems.push('the result carries no outcome: mergeTestOutcomes(…)');
+  return problems;
+}
+
+describe('lt dev test fails a run in which no test passed', () => {
+  it('src/commands/dev/test.ts judges both App runners through judgeTestRun, with test counts', () => {
+    expect(verdictProblems(readFileSync(COMMAND, 'utf8'))).toEqual([]);
+  });
+
+  it('reports a judged outcome that no runner produced (the --shard half of the fix dropped)', () => {
+    const source = wrap([
+      "  const env = buildTestRunnerEnv({ baseEnv: process.env, bridgeEnv: {}, dbName: 'shop-test', outcomeDir });",
+      '  shardExit = sharded.exitCode;',
+      '  const shardVerdict = judgeTestRun(shardExit, shardOutcome, forwarded);',
+      RUN_LINE,
+      '  outcome = readTestOutcome(outcomeDir);',
+      '  const verdict = judgeTestRun(exitCode, outcome, forwarded);',
+    ]);
+    expect(verdictProblems(source)).toEqual([expect.stringMatching(/shardOutcome.*never assigned/)]);
+  });
+
+  it('src/lib/dev-test-session.ts hands every shard the outcome reporter and returns the summed counts', () => {
+    expect(shardOutcomeProblems(readFileSync(SESSION, 'utf8'))).toEqual([]);
+  });
+
+  it('reports a shard runner whose env is built inline again, without counts', () => {
+    const source = [
+      'export async function runShardedTestSession() {',
+      '  const env = { ...ctx.appEnv, LT_DEV_TEST_SHARDS: String(total) };',
+      '  const code = await runChildToFile(opts.pm.bin, args, { cwd: appDir, env, logFile });',
+      '  return { exitCode: 0 };',
+      '}',
+    ].join('\n');
+    expect(shardOutcomeProblems(source)).toEqual([
+      expect.stringMatching(/no buildShardRunnerEnv/),
+      expect.stringMatching(/does not come from buildShardRunnerEnv/),
+      expect.stringMatching(/no readTestOutcome/),
+      expect.stringMatching(/no outcome: mergeTestOutcomes/),
+    ]);
+  });
+
+  it('reports the 1.64.0 command, which trusted the exit code', () => {
+    const source = wrap([
+      "  const env = buildTestRunnerEnv({ baseEnv: process.env, bridgeEnv: {}, dbName: 'shop-test' });",
+      "  if (shardExit === 0) success('Tests passed (all shards).');",
+      '  process.exit(shardExit ?? 1);',
+      RUN_LINE,
+      "  if (exitCode === 0) success('Tests passed.');",
+      '  process.exit(exitCode ?? 1);',
+    ]);
+    const problems = verdictProblems(source);
+    expect(problems).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/success\('Tests passed \(all shards\)\.'\)/),
+        expect.stringMatching(/success\('Tests passed\.'\)/),
+        expect.stringMatching(/process\.exit\(shardExit/),
+        expect.stringMatching(/process\.exit\(exitCode/),
+        expect.stringMatching(/found 0 call/),
+        expect.stringMatching(/no outcomeDir/),
+      ]),
+    );
   });
 });

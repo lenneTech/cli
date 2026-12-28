@@ -82,4 +82,5 @@ state, or a feature that follows an existing decision.
 | [044](044-lt-deployment-create-refuses-an-api-on-sql-the-turboops.md) | 2026-11-30 | lt deployment create refuses an API on SQL; the TurboOps deployment runs MongoDB only | accepted |
 | [045](045-a-git-worktree-without-a-ticket-gets-an-lt-dev-stack-of-its.md) | 2026-12-11 | A git worktree without a ticket gets an lt dev stack of its own, named wt-<folder>, and lt dev prune removes it with its databases | accepted |
 | [046](046-lt-claude-plugins-builds-plugin-shell-shortcuts-from-checked.md) | 2026-12-18 | lt claude plugins builds a plugin's shell shortcuts from checked fields into a managed block per plugin, and never shadows a name that already exists | accepted |
+| [047](047-lt-dev-test-fails-a-run-in-which-no-test-passed-counting.md) | 2026-12-28 | lt dev test fails a run in which no test passed, counting through a reporter appended with PW_TEST_REPORTER | accepted |
 <!-- adr-index:end -->

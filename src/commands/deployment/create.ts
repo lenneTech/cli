@@ -298,8 +298,12 @@ const NewCommand: GluegunCommand = {
     info(`  1. TurboOps: create project "${project}" with stages "dev" and "production" on your server.`);
     info(`     - production domains: ${domain} (app) + api.${domain} (api)`);
     info(`     - dev domains:        dev.${domain} (app) + api.dev.${domain} (api)`);
-    info(`  2. CI/CD variables: TURBOOPS_PROJECT=${project} and TURBOOPS_TOKEN=<token> (masked).`);
-    info('     GitLab: Settings > CI/CD > Variables. GitHub: a repo variable + a repo secret.');
+    info(`  2. CI/CD variables: TURBOOPS_PROJECT=${project} and TURBOOPS_TOKEN=<token> (masked and protected).`);
+    info(
+      '     GitLab: Settings > CI/CD > Variables. Protect every branch that deploys first (dev, main, test if any):',
+    );
+    info('     a protected variable reaches only jobs on protected branches, so an unprotected dev gets no deploy.');
+    info('     GitHub: a repo variable + a repo secret.');
     info('  3. DNS A/AAAA records -> your server IP:');
     info(`     - ${domain}          (apex — NOT covered by a wildcard)`);
     info(`     - *.${domain}        (covers api.${domain}, dev.${domain} AND api.dev.${domain}:`);
