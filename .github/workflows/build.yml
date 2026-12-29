@@ -12,9 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Git checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Use Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Install dependencies
@@ -33,7 +33,7 @@ jobs:
         # `npm run check` proves locally and the build step alone does not.
         run: npm run check:start
       - name: Save build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: build
           path: ./build
@@ -45,9 +45,9 @@ jobs:
     # lint, test and build results above. Same gate as the first step of `npm run check`.
     steps:
       - name: Git checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Use Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Install dependencies
@@ -70,7 +70,7 @@ jobs:
         # Proves .gitattributes keeps the tree LF on a stock Windows machine.
         run: git config --global core.autocrlf true
       - name: Git checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Assert LF checkout
         # Checks the working tree itself rather than trusting autocrlf: a script,
         # hook or shebang file checked out with CRLF breaks under Git Bash.
@@ -85,7 +85,7 @@ jobs:
           fi
       - name: Use Node.js 22
         if: ${{ !cancelled() }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Install dependencies
