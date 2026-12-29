@@ -338,9 +338,11 @@ describe('dev-sql / detectDatabaseSetup', () => {
     const worktree = join(dir, 'repo-2314');
     git(repo, 'worktree', 'add', '-q', '-b', 'feat/DEV-2314', worktree);
 
-    expect(realpathSync(mainCheckoutApiDir({ apiDir: join(worktree, 'projects', 'api'), root: worktree }) ?? '')).toBe(
-      realpathSync(join(repo, 'projects', 'api')),
-    );
+    // `.native` on both sides: git reports the long path, while on Windows tmpdir() can carry an
+    // 8.3 short name (`RUNNER~1`) that only the native call expands.
+    expect(
+      realpathSync.native(mainCheckoutApiDir({ apiDir: join(worktree, 'projects', 'api'), root: worktree }) ?? ''),
+    ).toBe(realpathSync.native(join(repo, 'projects', 'api')));
     expect(mainCheckoutApiDir({ apiDir: join(repo, 'projects', 'api'), root: repo })).toBeNull();
     expect(mainCheckoutApiDir({ apiDir: null, root: worktree })).toBeNull();
     const plain = join(dir, 'no-git');

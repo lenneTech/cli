@@ -14,7 +14,9 @@ describe('gitIdentityProblem', () => {
   let dir: string;
   beforeEach(() => {
     // Real path: on macOS tmpdir() is a symlink, and git matches `gitdir:` against the resolved one.
-    dir = realpathSync(mkdtempSync(join(tmpdir(), 'lt-git-identity-')));
+    // `.native`: on Windows tmpdir() can carry an 8.3 short name (`RUNNER~1`), which only the native
+    // call expands.
+    dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'lt-git-identity-')));
   });
   afterEach(() => {
     rmSync(dir, { force: true, recursive: true });
@@ -47,8 +49,11 @@ describe('gitIdentityProblem', () => {
     const work = join(dir, 'work');
     mkdirSync(work);
     writeFileSync(join(dir, 'work.cfg'), '[user]\n\tname = Work\n\temail = w@example.com\n');
+    // Forward slashes: git reads a backslash in a config file as an escape, so a Windows path
+    // (`C:\Users\…`) is a parse error there, and git matches `gitdir:` against a forward-slash path.
+    const gitPath = (path: string) => path.replace(/\\/g, '/');
     const run = runnerWith(
-      `[user]\n\tuseConfigOnly = true\n[includeIf "gitdir:${work}/"]\n\tpath = ${join(dir, 'work.cfg')}\n`,
+      `[user]\n\tuseConfigOnly = true\n[includeIf "gitdir:${gitPath(work)}/"]\n\tpath = ${gitPath(join(dir, 'work.cfg'))}\n`,
     );
     expect(await gitIdentityProblem(work, run)).toBeNull();
     // The throwaway repository it asks from is gone again.
