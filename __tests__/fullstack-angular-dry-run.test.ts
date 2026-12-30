@@ -29,6 +29,11 @@ function seedWorkspaceWithApi(dir: string): void {
   filesystem.write(filesystem.path(dir, 'projects', 'api', 'package.json'), { name: 'my-api', version: '0.0.0' });
 }
 
+/** gluegun's print wraps every line in ANSI reset codes, which a line-anchored marker has to skip. */
+function stripAnsi(text: string): string {
+  return text.replace(/\u001b\[[0-9;]*m/g, '');
+}
+
 afterAll(() => {
   filesystem.remove(TMP_ROOT);
 });
@@ -175,7 +180,48 @@ describe('deployment create in an Angular workspace', () => {
     expect(output).toContain('NG_LINEAR_API_KEY, NG_LINEAR_TEAM_NAME, NG_LINEAR_PROJECT_NAME');
     // The Linear values are secrets: never printed as a value assignment.
     expect(output).not.toMatch(/NG_LINEAR_\w+=/);
+    // They belong to the app's SSR server, so they are listed under the app service.
+    const plain = stripAnsi(output);
+    expect(plain).toContain('\n     app:\n');
+    expect(plain.indexOf('NG_LINEAR_API_KEY')).toBeGreaterThan(plain.indexOf('\n     app:\n'));
     expect(filesystem.exists(filesystem.path(ws, '.turboops.json'))).toBe('file');
+  });
+
+  test('the stage env is split by service: mongo gets the login, api the secrets, app the URLs', async () => {
+    const ws = filesystem.path(TMP_ROOT, 'ws-deploy-services');
+    seedWorkspaceWithApi(ws);
+    filesystem.write(filesystem.path(ws, 'package.json'), { name: 'shop', version: '0.0.0' });
+    filesystem.write(filesystem.path(ws, 'projects', 'app', 'nuxt.config.ts'), 'export default {};\n');
+    filesystem.write(filesystem.path(ws, 'projects', 'app', 'package.json'), { name: 'app' });
+    const output = stripAnsi(
+      await runCli('deployment create Shop --domain shop.example.com --project shop --noConfirm', ws),
+    );
+    // A stage-wide variable reaches every container, so the checklist names the service of each one.
+    expect(output).toContain('per stage AND per service');
+    const at = (marker: string) => {
+      const index = output.indexOf(marker);
+      expect(index, marker).toBeGreaterThan(-1);
+      return index;
+    };
+    const mongo = output.slice(at('\n     mongo:\n'), at('\n     api:\n'));
+    const api = output.slice(at('\n     api:\n'), at('\n     app:\n'));
+    const app = output.slice(at('\n     app:\n'), at('  5. Commit'));
+    // Without both names the template's compose stops the deploy of a new project.
+    expect(mongo).toContain('MONGO_INITDB_ROOT_USERNAME=<user>, MONGO_INITDB_ROOT_PASSWORD=<pass>');
+    expect(mongo).toContain('openssl rand -hex 24');
+    expect(mongo).not.toContain('NSC__');
+    expect(api).toContain(
+      'NSC__MONGOOSE__URI=mongodb://<user>:<pass>@shop-production_mongo:27017/shop?authSource=admin',
+    );
+    expect(api).toContain('NSC__BETTER_AUTH__SECRET');
+    expect(api).toContain('NSC__EMAIL__SMTP__*');
+    expect(api).toContain('NSC__SYSTEM_SETUP__INITIAL_ADMIN__EMAIL');
+    expect(api).not.toContain('NUXT_');
+    expect(app).toContain('NUXT_PUBLIC_API_URL=https://api.shop.example.com');
+    expect(app).toContain('NUXT_PUBLIC_APP_ENV=production');
+    // The app container never gets the DB password, the auth secret or the SMTP login.
+    expect(app).not.toContain('NSC__');
+    expect(app).not.toContain('MONGO_INITDB');
   });
 
   test('a Nuxt workspace gets none of the Angular lines', async () => {

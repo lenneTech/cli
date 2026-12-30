@@ -1482,7 +1482,7 @@ For mode-aware update workflows after conversion, use:
 
 Creates the TurboOps deployment config (`.turboops.json`) in the workspace root and
 prints the one-time TurboOps setup checklist (project, stages, CI/CD variables, DNS,
-stage env vars).
+env vars per stage and service).
 
 The Dockerfiles, `docker-compose.yml` and `.gitlab-ci.yml` already ship with the
 lt-monorepo template, so nothing else is generated. An existing `.turboops.json` is
@@ -1532,7 +1532,7 @@ NSC__MONGOOSE__URI=mongodb://<user>:<pass>@<project>-dev_mongo:27017/<db>?authSo
 
 **Never `mongodb://mongo:27017/<db>`.** The project's own `docker-compose.yml` names
 the service `mongo`, which makes the short name the obvious guess — and the wrong
-one. TurboOps deploys every stack onto a shared overlay network, where the bare
+one. TurboOps used to deploy every stack onto a shared overlay network, where the bare
 service name is an alias that *every* stack's `mongo` answers to. The connection
 then lands on a foreign project's database, and on a different one per connection.
 
@@ -1541,15 +1541,33 @@ databases, sessions that vanish after a reconnect, files whose bytes are "someti
 missing. Meanwhile the application's own database sits empty. A project lost a day of
 debugging to this (DEV-2140) with the application code fully correct.
 
-TurboOps rejects bare DB hosts and isolates bare-named DB services from the shared
-overlay since v1.72.0 — but only from that version, and only for stacks deployed
-after it. The stack-prefixed host is correct either way, so use it unconditionally.
+TurboOps rejects bare DB hosts since v1.72.0, and a current deploy no longer attaches
+the shared overlay: `mongo` sits on the stack's own network only, `api` and `app`
+additionally on the proxy network. A stack deployed before keeps its old network until
+its next deploy. The stack-prefixed host is correct either way, so use it
+unconditionally.
 
-The prefix fixes **which** database you reach, not **who** may reach it: the overlay
-network stays shared, so the database credentials are the actual boundary. Give the
-mongo service a user and password and connect with
-`mongodb://<user>:<pass>@<project>-<stage>_mongo:27017/<db>?authSource=admin` — an
-unauthenticated instance is readable and writable by every co-tenant stack.
+#### Database login and env vars per service
+
+The mongo service needs a login: `MONGO_INITDB_ROOT_USERNAME` and
+`MONGO_INITDB_ROOT_PASSWORD` on the `mongo` service, and the API connects with
+`mongodb://<user>:<pass>@<project>-<stage>_mongo:27017/<db>?authSource=admin`. The current
+lt-monorepo template makes both variables required, so TurboOps stops the deploy of a
+stage that lacks them. Generate the password as hex (`openssl rand -hex 24`): base64
+contains `/`, and the driver rejects the URI unless it is percent-encoded. The image
+creates the user only on an empty data volume, so a stage that already has mongo data
+needs the user created by hand (lt-monorepo's migration guide for the change shows how).
+Without a login, a stack still on the shared network is open to every co-tenant stack.
+
+Set each variable on its service, not on the stage: TurboOps hands a stage-wide variable
+to every container, so the app would carry the database password, the auth secret and
+the SMTP login. The checklist lists them that way:
+
+| Service | Variables |
+|---------|-----------|
+| `mongo` | `MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD` |
+| `api` | `NODE_ENV`, `NSC__*` (database URI, auth secret, SMTP, the optional first admin) |
+| `app` | `NUXT_*` or `NG_*` (URLs, app environment, Angular's optional Linear secrets) |
 
 **Usage:**
 ```bash

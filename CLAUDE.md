@@ -1313,17 +1313,23 @@ instead of leaving it abstract. Reason: every other variable in that checklist c
 a concrete value, so a bare name forces the reader to invent one — and the only
 reference in sight is the project's own `docker-compose.yml`, where the service is
 called `mongo`. `mongodb://mongo:27017/…` is the natural guess and the wrong one:
-TurboOps puts every stack on a shared overlay network, where the short name is an
+TurboOps put every stack on a shared overlay network, where the short name is an
 alias that EVERY stack's `mongo` answers to. The connection lands on a foreign
 project's database, and on a different one per connection. The symptoms never look
 like configuration: writes split across two databases, sessions that vanish after a
 reconnect, files whose bytes are "sometimes" missing — while the application's own DB
 sits empty and the code is fully correct (DEV-2140). TurboOps rejects bare DB hosts
 since v1.72.0, but only for stacks deployed after it.
-**The prefix fixes WHICH database you reach, not WHO may reach it** — the overlay
-network stays shared, so DB credentials are the actual boundary. Generalise: any host
-in generated instructions that resolves through a shared container network must be
-spelled out fully, with auth. A short name is not a name, it is a race.
+**The prefix fixes WHICH database you reach, not WHO may reach it.** A current TurboOps
+deploy keeps `mongo` off the shared overlay (stack network only; `api` / `app` also on the
+proxy network), but a stack deployed before keeps the old network until its next deploy.
+So the checklist names the login for the `mongo` service (`MONGO_INITDB_ROOT_USERNAME` /
+`_PASSWORD`, hex password; the lt-monorepo template makes both required, and TurboOps
+stops a deploy without them) and lists every variable PER SERVICE: TurboOps hands a
+stage-wide variable to every container, so the app would carry the DB password, the auth
+secret and the SMTP login. Generalise: any host in generated instructions that resolves
+through a shared container network must be spelled out fully, with auth. A short name is
+not a name, it is a race.
 
 ### Starting the compiled API skips what the `start` script chains <!-- Added: 2026-09-21 -->
 lt projects start with `migrate:up && start:local`. Any path that spawns the compiled bundle

@@ -310,7 +310,20 @@ const NewCommand: GluegunCommand = {
     info('       a DNS wildcard matches one or MORE labels, RFC 4592)');
     info(`     - *.dev.${domain}    only needed if dev.${domain} exists as an EXPLICIT record`);
     info('       (an explicit node blocks the parent wildcard for names below it)');
-    info('  4. Set the stage env vars in TurboOps (per stage), e.g. for production:');
+    // Per service, not per stage: TurboOps hands a stage-wide variable to every container of the
+    // stage, so the app container would carry the DB password, the auth secret and the SMTP login.
+    info('  4. Set the env vars in TurboOps per stage AND per service, e.g. for production.');
+    info('     A stage-wide variable reaches every container: the app would get the DB password.');
+    info('     mongo:');
+    // The mongo image reads both only on an empty data directory. The lt-monorepo template makes them
+    // required in its compose file, so TurboOps stops the deploy of a stage that lacks them.
+    info('       MONGO_INITDB_ROOT_USERNAME=<user>, MONGO_INITDB_ROOT_PASSWORD=<pass>');
+    info('         (<pass> as hex: `openssl rand -hex 24`. Base64 contains `/`, which the URI rejects.)');
+    info('         The image creates this user only on an EMPTY data volume: a stage that already');
+    info('         has mongo data needs the user created by hand.');
+    info('         Never deploy mongo without a login: a stack deployed before TurboOps kept the');
+    info('         database off the shared network keeps that network until its next deploy.');
+    info('     api:');
     info(`       NODE_ENV=production, NSC__BASE_URL=https://api.${domain},`);
     // The DB host is spelled out per stage on purpose. Every other variable in
     // this checklist carries a concrete value; leaving this one as a bare name
@@ -328,9 +341,6 @@ const NewCommand: GluegunCommand = {
     info('         NOTE: always the stack-prefixed host `<project>-<stage>_mongo`, never a bare');
     info('         `mongo` — the short name is shared across stacks and resolves to a FOREIGN');
     info('         database, non-deterministically per connection.');
-    info('         The stack-prefix fixes WHICH database you reach, not WHO may reach it:');
-    info('         the overlay network is shared, so the DB credentials are the actual');
-    info('         boundary. Set them in the mongo service and never deploy it open.');
     // NSC__AI__ENCRYPTION_SECRET alone creates an `ai` block, and nest-server enables CoreAiModule
     // (all /ai/* routes) on mere presence: recommend it only where the API configures AI.
     if (apiConfiguresAi(apiDir)) {
@@ -341,6 +351,11 @@ const NewCommand: GluegunCommand = {
       info('         module and its /ai/* routes on)');
     }
     info('       NSC__EMAIL__SMTP__*, NSC__EMAIL__DEFAULT_SENDER__EMAIL,');
+    // Deployed environments close POST /system-setup/init, so an empty database gets its first admin
+    // only from these (nest-server logs an error on every start until it has one).
+    info('       Optional, the first admin of an empty database (created on the next API start):');
+    info('         NSC__SYSTEM_SETUP__INITIAL_ADMIN__EMAIL, NSC__SYSTEM_SETUP__INITIAL_ADMIN__PASSWORD');
+    info('     app:');
     // Read by the app's SSR server at request time, so one image serves every stage.
     const prefix = isAngular ? 'NG' : 'NUXT';
     info(`       ${prefix}_PUBLIC_API_URL=https://api.${domain}, ${prefix}_API_URL=https://api.${domain},`);
@@ -359,13 +374,9 @@ const NewCommand: GluegunCommand = {
       info('         NUXT_PUBLIC_SITE_INDEXABLE=false, or search engines index it)');
     }
     if (isAngular) {
-      info('     Optional secrets for bug reports to Linear (server only, masked, never public):');
-      info('       NG_LINEAR_API_KEY, NG_LINEAR_TEAM_NAME, NG_LINEAR_PROJECT_NAME');
+      info('       Optional secrets for bug reports to Linear (server only, masked, never public):');
+      info('         NG_LINEAR_API_KEY, NG_LINEAR_TEAM_NAME, NG_LINEAR_PROJECT_NAME');
     }
-    // Deployed environments close POST /system-setup/init, so an empty database gets its first admin
-    // only from these (nest-server logs an error on every start until it has one).
-    info('     Optional, the first admin of an empty database (created on the next API start):');
-    info('       NSC__SYSTEM_SETUP__INITIAL_ADMIN__EMAIL, NSC__SYSTEM_SETUP__INITIAL_ADMIN__PASSWORD');
     info('  5. Commit `.turboops.json` — `turbo deploy` reads it from the repo root in CI.');
     info('');
     info('Then: push `dev` -> the dev stage, push `main` -> the production stage');
