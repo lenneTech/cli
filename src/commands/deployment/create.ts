@@ -351,6 +351,10 @@ const NewCommand: GluegunCommand = {
       info('         module and its /ai/* routes on)');
     }
     info('       NSC__EMAIL__SMTP__*, NSC__EMAIL__DEFAULT_SENDER__EMAIL,');
+    // nest-server-starter reads port and TLS from plain variables and derives `secure` from SMTP_PORT, so an
+    // NSC__EMAIL__SMTP__PORT=465 alone would talk plaintext to a TLS port and every mail would fail.
+    info('       SMTP_PORT (default 587; TLS follows it, so never NSC__EMAIL__SMTP__PORT),');
+    info('         optional SMTP_SECURE, and SMTP_REQUIRE_TLS=false only for a host without STARTTLS');
     // Deployed environments close POST /system-setup/init, so an empty database gets its first admin
     // only from these (nest-server logs an error on every start until it has one).
     info('       Optional, the first admin of an empty database (created on the next API start):');

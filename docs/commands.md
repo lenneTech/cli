@@ -1566,8 +1566,12 @@ the SMTP login. The checklist lists them that way:
 | Service | Variables |
 |---------|-----------|
 | `mongo` | `MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD` |
-| `api` | `NODE_ENV`, `NSC__*` (database URI, auth secret, SMTP, the optional first admin) |
+| `api` | `NODE_ENV`, `NSC__*` (database URI, auth secret, SMTP host and login, the optional first admin), `SMTP_PORT`, `SMTP_SECURE`, `SMTP_REQUIRE_TLS` |
 | `app` | `NUXT_*` or `NG_*` (URLs, app environment, Angular's optional Linear secrets) |
+
+The SMTP port stays a plain variable: nest-server-starter derives the TLS mode from
+`SMTP_PORT` (default 587), so an `NSC__EMAIL__SMTP__PORT=465` alone would talk plaintext to
+a TLS port. `SMTP_REQUIRE_TLS=false` is only for a host that cannot do STARTTLS.
 
 **Usage:**
 ```bash

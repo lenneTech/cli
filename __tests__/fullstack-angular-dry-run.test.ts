@@ -215,6 +215,10 @@ describe('deployment create in an Angular workspace', () => {
     );
     expect(api).toContain('NSC__BETTER_AUTH__SECRET');
     expect(api).toContain('NSC__EMAIL__SMTP__*');
+    // The starter derives TLS from the plain SMTP_PORT, not from the NSC__ value.
+    expect(api).toContain('SMTP_PORT (default 587');
+    expect(api).toContain('SMTP_REQUIRE_TLS=false');
+    expect(app).not.toContain('SMTP_');
     expect(api).toContain('NSC__SYSTEM_SETUP__INITIAL_ADMIN__EMAIL');
     expect(api).not.toContain('NUXT_');
     expect(app).toContain('NUXT_PUBLIC_API_URL=https://api.shop.example.com');
