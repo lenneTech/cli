@@ -40,7 +40,7 @@ lt fullstack init
 
 **What it creates:**
 - Clones the lt-monorepo template from GitHub
-- Sets up chosen frontend framework (Angular from ng-base-starter or Nuxt using create-nuxt-base)
+- Sets up chosen frontend framework (Angular from ng-base-starter or Nuxt from nuxt-base-starter)
 - Integrates NestJS server starter from nest-server-starter
 - Creates proper workspace structure with `/projects/app` and `/projects/api`
 - Configures meta.json and environment files

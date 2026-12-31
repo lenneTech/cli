@@ -489,7 +489,7 @@ Creates a new Nuxt frontend project using nuxt-base-starter.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `commands.frontend.nuxt.branch` | `string` | - | Branch of nuxt-base-starter to use. When specified, uses git clone instead of create-nuxt-base |
+| `commands.frontend.nuxt.branch` | `string` | - | Branch of nuxt-base-starter to clone. Without it, the repository's default branch is cloned |
 | `commands.frontend.nuxt.copy` | `string` | - | Path to the `nuxt-base-template/` subdirectory to copy |
 | `commands.frontend.nuxt.link` | `string` | - | Path to the `nuxt-base-template/` subdirectory to symlink (fastest, changes affect original) |
 

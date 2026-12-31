@@ -1674,7 +1674,7 @@ lt frontend nuxt [options]
 | Option | Description |
 |--------|-------------|
 | `--name <name>` | Workspace name |
-| `--branch <branch>` / `-b` | Branch of nuxt-base-starter to use (uses git clone instead of create-nuxt-base) |
+| `--branch <branch>` / `-b` | Branch of nuxt-base-starter to clone (default: the repository's default branch) |
 | `--copy <path>` / `-c` | Copy from local template directory instead of cloning |
 | `--link <path>` | Symlink to local template directory (fastest, changes affect original) |
 | `--frontend-framework-mode <npm\|vendor>` | Frontend framework consumption mode (`vendor` copies `nuxt-extensions` into `app/core/`, from the release tag of the version the starter pins) |

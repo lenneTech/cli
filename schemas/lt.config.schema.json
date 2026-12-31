@@ -232,7 +232,7 @@
               "properties": {
                 "branch": {
                   "type": "string",
-                  "description": "Branch of nuxt-base-starter to use as template. When specified, uses git clone instead of create-nuxt-base",
+                  "description": "Branch of nuxt-base-starter to clone as template. Defaults to the repository's default branch when omitted",
                   "examples": ["feature/new-auth"]
                 },
                 "copy": {
